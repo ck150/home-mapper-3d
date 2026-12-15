@@ -66,6 +66,8 @@ pub struct FlightPathSpec {
     pub nominal_speed_mps: f64,
     pub closed_loop: bool,
     pub num_frames: usize,
+    pub spawn_pose_xyz_yaw: [f64; 4],
+    pub max_flight_time_s: f64,
     pub orbit_center_xy_m: [f64; 2],
     pub orbit_radius_xy_m: [f64; 2],
     pub base_height_m: f64,
@@ -481,6 +483,23 @@ pub fn load_house_spec(path: &str) -> Result<HouseSpec, String> {
         [1.15, 0.85]
     };
 
+    let spawn_pose_xyz_yaw = if fp.has("spawn_pose_xyz_yaw") {
+        let sp = fp.get("spawn_pose_xyz_yaw")?.as_array();
+        [
+            sp[0].as_number(),
+            sp[1].as_number(),
+            sp[2].as_number(),
+            sp[3].as_number(),
+        ]
+    } else {
+        [1.05, 1.05, 0.08, 0.35]
+    };
+    let max_flight_time_s = if fp.has("max_flight_time_s") {
+        fp.get("max_flight_time_s")?.as_number()
+    } else {
+        60.0
+    };
+
     let flight_path = FlightPathSpec {
         mode: if fp.has("mode") {
             fp.get("mode")?.as_str().to_string()
@@ -495,6 +514,8 @@ pub fn load_house_spec(path: &str) -> Result<HouseSpec, String> {
         } else {
             36
         },
+        spawn_pose_xyz_yaw,
+        max_flight_time_s,
         orbit_center_xy_m,
         orbit_radius_xy_m,
         base_height_m: if fp.has("base_height_m") {
@@ -896,8 +917,19 @@ pub fn generate_trajectory(spec: &HouseSpec, rate_hz: f64) -> Result<Vec<Traject
 }
 
 pub fn compute_min_clearance_m(compiled: &CompiledHouse, pos_world: Vec3) -> f64 {
+    compute_min_clearance_filtered_m(compiled, pos_world, true)
+}
+
+pub fn compute_min_clearance_filtered_m(
+    compiled: &CompiledHouse,
+    pos_world: Vec3,
+    include_floor: bool,
+) -> f64 {
     let mut min_d2 = f64::INFINITY;
     for tri in compiled.scene.triangles() {
+        if !include_floor && tri.material_id == MAT_FLOOR {
+            continue;
+        }
         let d2 = point_triangle_dist_sq(pos_world, tri.v0, tri.v1, tri.v2);
         if d2 < min_d2 {
             min_d2 = d2;

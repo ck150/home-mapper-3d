@@ -60,11 +60,13 @@ struct ObstacleSpec {
 };
 
 struct FlightPathSpec {
-    std::string mode{"waypoints"};  // waypoints | orbit_inward
+    std::string mode{"waypoints"};  // waypoints | orbit_inward | autonomous
     double drone_radius_m{0.25};
     double nominal_speed_mps{0.75};
     bool closed_loop{true};
     int num_frames{36};
+    std::array<double, 4> spawn_pose_xyz_yaw{1.05, 1.05, 0.08, 0.35};
+    double max_flight_time_s{60.0};
     std::array<double, 2> orbit_center_xy_m{2.5, 2.0};
     std::array<double, 2> orbit_radius_xy_m{1.15, 0.85};
     double base_height_m{1.35};
@@ -169,7 +171,10 @@ HouseSpec load_house_spec(const std::string& path);
 SensorPreset load_sensor_preset(const std::string& path);
 CompiledHouse compile_house(const HouseSpec& spec);
 std::vector<TrajectorySample> generate_trajectory(const HouseSpec& spec, double rate_hz);
-double compute_min_clearance_m(const CompiledHouse& compiled, const Vec3& pos_world);
+double compute_min_clearance_m(const CompiledHouse& compiled, const Vec3& pos_world, bool include_floor = true);
 bool write_house_ply(const std::string& path, const std::vector<Triangle>& tris);
+std::string serialize_calibration_json(const SensorPreset& preset);
+std::string serialize_walls_gt_json(const CompiledHouse& compiled);
+std::string serialize_openings_gt_json(const CompiledHouse& compiled);
 
 }  // namespace hm3d

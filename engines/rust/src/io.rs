@@ -1,15 +1,23 @@
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::fs;
+use std::net::TcpListener;
 use std::path::Path;
 
 use crate::bvh::Ray;
+use crate::drone_link::{
+    parse_control_setpoint_json, serialize_sensor_packet_json, tcp_recv_frame, tcp_send_frame,
+    ControlSetpoint, FlightState, WifiFaultConfig,
+};
 use crate::house::{
     compile_house, compute_min_clearance_m, generate_trajectory, load_house_spec,
     load_sensor_preset, write_house_ply, CompiledHouse, SensorPreset, MAT_GLASS,
 };
 use crate::math::{Mat4, Vec3};
+use crate::pilot::{parse_pilot_calibration_json, AutonomousPilot};
 use crate::renderer::{make_renderer, RenderOptions};
 use crate::rng::SplitMix64;
+use crate::sim_world::{SimWorld, SimWorldSummary};
 
 fn append_be32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_be_bytes());
@@ -106,6 +114,9 @@ pub struct SimRunConfig {
     pub renderer_name: String,
     pub seed: u64,
     pub dry_run: bool,
+    pub autonomous: bool,
+    pub serve_port: u16,
+    pub wifi: WifiFaultConfig,
 }
 
 fn format_mat4_json(m: &Mat4) -> String {
@@ -200,7 +211,296 @@ fn build_openings_gt_json(compiled: &CompiledHouse) -> String {
     s
 }
 
+fn write_sim_world_summary_json(path: &Path, s: &SimWorldSummary) {
+    let txt = format!(
+        "{{\n  \"total_ticks\": {},\n  \"total_rgb_frames\": {},\n  \"min_wall_clearance_m\": {:.6},\n  \"collision_count\": {},\n  \"safety_shield_activations\": {},\n  \"failsafe_hover_ticks\": {},\n  \"failsafe_land_ticks\": {},\n  \"final_state\": \"{}\",\n  \"final_pos_world\": [{:.6}, {:.6}, {:.6}]\n}}\n",
+        s.total_ticks,
+        s.total_rgb_frames,
+        s.min_wall_clearance_m,
+        s.collision_count,
+        s.safety_shield_activations,
+        s.failsafe_hover_ticks,
+        s.failsafe_land_ticks,
+        s.final_state.name(),
+        s.final_pos_world.x,
+        s.final_pos_world.y,
+        s.final_pos_world.z
+    );
+    let _ = fs::write(path, txt);
+}
+
+pub fn run_autonomous_simulation(cfg: &SimRunConfig) -> i32 {
+    let house = match load_house_spec(&cfg.spec_path) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let preset = match load_sensor_preset(&cfg.preset_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let renderer = match make_renderer(&cfg.renderer_name) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let cal_json = build_calibration_json(&preset);
+    let pilot_cal = match parse_pilot_calibration_json(&cal_json, house.flight_path.drone_radius_m) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let max_ticks = ((house.flight_path.max_flight_time_s * 10.0).ceil() as usize).max(50);
+    let house_id = house.house_id.clone();
+    let preset_id = preset.preset_id.clone();
+    let cam0_id = preset.cameras[0].id.clone();
+
+    let mut world = match SimWorld::new(house, preset, renderer, cfg.seed) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let mut pilot = AutonomousPilot::new(pilot_cal);
+    if !cfg.dry_run {
+        pilot.enable_bundle_recording(&cfg.out_dir);
+    }
+
+    let out = Path::new(&cfg.out_dir);
+    let gt_dir = out.join("ground_truth");
+    let depth_dir = gt_dir.join("depth_gt").join(&cam0_id);
+    if !cfg.dry_run {
+        let _ = fs::create_dir_all(&depth_dir);
+        if let Ok(sc) = fs::read_to_string(&cfg.spec_path) {
+            let _ = fs::write(gt_dir.join("house_spec.json"), sc);
+        }
+        let _ = fs::write(gt_dir.join("walls.json"), build_walls_gt_json(world.compiled_house()));
+        let _ = fs::write(gt_dir.join("openings.json"), build_openings_gt_json(world.compiled_house()));
+        let _ = write_house_ply(&gt_dir.join("house_gt.ply"), world.compiled_house().scene.triangles());
+    }
+
+    let mut wifi_rng = SplitMix64::new(cfg.seed ^ 0x1234_5678_9ABC_DEF0);
+    let mut cmd_queue: VecDeque<Option<ControlSetpoint>> = VecDeque::new();
+    for _ in 0..cfg.wifi.latency_ticks {
+        cmd_queue.push_back(None);
+    }
+
+    let mut cur_sensor = world.sample_sensors(false);
+    let mut cur_video = None;
+    let mut traj_buf = String::new();
+
+    for _ in 0..max_ticks {
+        let t_s = cur_sensor.timestamp_s;
+        let in_blackout = cfg.wifi.blackout_start_s >= 0.0
+            && t_s >= cfg.wifi.blackout_start_s
+            && t_s < cfg.wifi.blackout_start_s + cfg.wifi.blackout_duration_s;
+
+        let mut emitted = None;
+        if !in_blackout {
+            let cmd = pilot.on_telemetry(&cur_sensor, cur_video.as_ref());
+            if wifi_rng.next_uniform() >= cfg.wifi.drop_prob {
+                emitted = Some(cmd);
+            }
+        }
+        cmd_queue.push_back(emitted);
+        let delivered = cmd_queue.pop_front().flatten();
+
+        let step_res = world.step(delivered);
+        cur_sensor = step_res.sensor;
+        cur_video = step_res.video;
+
+        if !cfg.dry_run {
+            traj_buf.push_str(&format!(
+                "{{\"seq\": {}, \"timestamp_s\": {:.6}, \"flight_state\": \"{}\", \"wall_clearance_m\": {:.6}, \"has_rgb\": {}, \"rgb_frame_index\": {}, \"T_world_from_body\": {}, \"cameras\": {{\"cam0\": {{\"T_world_from_cam\": {}}}}}}}\n",
+                step_res.gt.seq,
+                step_res.gt.timestamp_s,
+                step_res.gt.flight_state.name(),
+                step_res.gt.wall_clearance_m,
+                if step_res.gt.has_rgb { "true" } else { "false" },
+                step_res.gt.rgb_frame_index,
+                format_mat4_json(&step_res.gt.t_world_from_body),
+                format_mat4_json(&step_res.gt.t_world_from_cam0)
+            ));
+            if step_res.gt.has_rgb && !step_res.gt.depth_m.is_empty() {
+                let dp = depth_dir.join(format!("{:06}.f32", step_res.gt.rgb_frame_index));
+                let _ = write_depth_f32(&dp, &step_res.gt.depth_m);
+            }
+        }
+
+        if pilot.is_mission_complete() || world.flight_state() == FlightState::Landed {
+            if !in_blackout && !pilot.is_mission_complete() {
+                pilot.on_telemetry(&cur_sensor, cur_video.as_ref());
+            }
+            break;
+        }
+    }
+
+    if !cfg.dry_run {
+        let _ = fs::write(gt_dir.join("trajectory_gt.jsonl"), traj_buf);
+        let _ = pilot.finalize_recording();
+        write_sim_world_summary_json(&out.join("sim_world_summary.json"), world.summary());
+        let manifest = format!(
+            "{{\n  \"schema_version\": \"0.1.0\",\n  \"engine\": \"rust\",\n  \"engine_version\": \"0.1.0\",\n  \"mode\": \"autonomous\",\n  \"renderer\": \"{}\",\n  \"seed\": {},\n  \"house_id\": \"{}\",\n  \"preset_id\": \"{}\",\n  \"min_clearance_m\": {:.6},\n  \"coordinate_convention\": {{\n    \"world\": \"ENU_Z_UP_METERS\",\n    \"body\": \"FLU_X_FORWARD_Z_UP\",\n    \"camera\": \"OPENCV_X_RIGHT_Y_DOWN_Z_FORWARD\"\n  }},\n  \"counts\": {{\n    \"frames\": {},\n    \"ticks\": {}\n  }}\n}}\n",
+            cfg.renderer_name,
+            cfg.seed,
+            house_id,
+            preset_id,
+            world.summary().min_wall_clearance_m,
+            world.summary().total_rgb_frames,
+            world.summary().total_ticks
+        );
+        let _ = fs::write(out.join("manifest.json"), manifest);
+    }
+    0
+}
+
+pub fn run_tcp_drone_server(cfg: &SimRunConfig) -> i32 {
+    let house = match load_house_spec(&cfg.spec_path) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let preset = match load_sensor_preset(&cfg.preset_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let renderer = match make_renderer(&cfg.renderer_name) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    let listener = match TcpListener::bind(format!("127.0.0.1:{}", cfg.serve_port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Error binding port {}: {}", cfg.serve_port, e);
+            return 5;
+        }
+    };
+    println!("DRONE_TCP_READY port={}", cfg.serve_port);
+    let (mut stream, _) = match listener.accept() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Error accepting connection: {}", e);
+            return 5;
+        }
+    };
+
+    let cal_json = build_calibration_json(&preset);
+    if tcp_send_frame(&mut stream, b'C', cal_json.as_bytes()).is_err() {
+        return 5;
+    }
+
+    let max_ticks = ((house.flight_path.max_flight_time_s * 10.0).ceil() as usize).max(50);
+    let cam0_id = preset.cameras[0].id.clone();
+    let mut world = match SimWorld::new(house, preset, renderer, cfg.seed) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+
+    let mut cur_sensor = world.sample_sensors(false);
+    let mut cur_video = None;
+    let mut traj_buf = String::new();
+    let depth_dir = Path::new(&cfg.out_dir).join("ground_truth").join("depth_gt").join(&cam0_id);
+    if !cfg.out_dir.is_empty() {
+        let gt_dir = Path::new(&cfg.out_dir).join("ground_truth");
+        let _ = fs::create_dir_all(&depth_dir);
+        if let Ok(sc) = fs::read_to_string(&cfg.spec_path) {
+            let _ = fs::write(gt_dir.join("house_spec.json"), sc);
+        }
+        let _ = fs::write(gt_dir.join("walls.json"), build_walls_gt_json(world.compiled_house()));
+        let _ = fs::write(gt_dir.join("openings.json"), build_openings_gt_json(world.compiled_house()));
+        let _ = write_house_ply(&gt_dir.join("house_gt.ply"), world.compiled_house().scene.triangles());
+    }
+
+    for _ in 0..max_ticks {
+        let s_json = serialize_sensor_packet_json(&cur_sensor);
+        if tcp_send_frame(&mut stream, b'S', s_json.as_bytes()).is_err() {
+            break;
+        }
+        if let Some(vp) = &cur_video {
+            if !vp.rgb.is_empty() {
+                let mut vbuf = Vec::with_capacity(16 + vp.rgb.len());
+                vbuf.extend_from_slice(&(vp.width as u32).to_le_bytes());
+                vbuf.extend_from_slice(&(vp.height as u32).to_le_bytes());
+                vbuf.extend_from_slice(&vp.seq.to_le_bytes());
+                vbuf.extend_from_slice(&vp.rgb);
+                if tcp_send_frame(&mut stream, b'V', &vbuf).is_err() {
+                    break;
+                }
+            }
+        }
+        let (tag, payload) = match tcp_recv_frame(&mut stream) {
+            Ok(f) => f,
+            Err(_) => break,
+        };
+        if tag != b'K' {
+            break;
+        }
+        let cmd_str = String::from_utf8_lossy(&payload);
+        let cmd = match parse_control_setpoint_json(&cmd_str) {
+            Ok(c) => c,
+            Err(_) => break,
+        };
+        let step_res = world.step(Some(cmd));
+        cur_sensor = step_res.sensor;
+        cur_video = step_res.video;
+
+        if !cfg.out_dir.is_empty() {
+            traj_buf.push_str(&format!(
+                "{{\"seq\": {}, \"timestamp_s\": {:.6}, \"flight_state\": \"{}\", \"wall_clearance_m\": {:.6}, \"has_rgb\": {}, \"rgb_frame_index\": {}, \"T_world_from_body\": {}, \"cameras\": {{\"cam0\": {{\"T_world_from_cam\": {}}}}}}}\n",
+                step_res.gt.seq, step_res.gt.timestamp_s, step_res.gt.flight_state.name(),
+                step_res.gt.wall_clearance_m,
+                if step_res.gt.has_rgb { "true" } else { "false" },
+                step_res.gt.rgb_frame_index,
+                format_mat4_json(&step_res.gt.t_world_from_body),
+                format_mat4_json(&step_res.gt.t_world_from_cam0)
+            ));
+            if step_res.gt.has_rgb && !step_res.gt.depth_m.is_empty() {
+                let _ = write_depth_f32(
+                    &depth_dir.join(format!("{:06}.f32", step_res.gt.rgb_frame_index)),
+                    &step_res.gt.depth_m,
+                );
+            }
+        }
+        if world.flight_state() == FlightState::Landed {
+            let final_s = serialize_sensor_packet_json(&cur_sensor);
+            let _ = tcp_send_frame(&mut stream, b'S', final_s.as_bytes());
+            let _ = tcp_send_frame(&mut stream, b'E', &[]);
+            break;
+        }
+    }
+
+    if !cfg.out_dir.is_empty() {
+        let _ = fs::write(Path::new(&cfg.out_dir).join("ground_truth").join("trajectory_gt.jsonl"), traj_buf);
+        write_sim_world_summary_json(&Path::new(&cfg.out_dir).join("sim_world_summary.json"), world.summary());
+    }
+    0
+}
+
 pub fn run_simulation_scaffold(cfg: &SimRunConfig) -> i32 {
+    if cfg.serve_port > 0 {
+        return run_tcp_drone_server(cfg);
+    }
     if !Path::new(&cfg.spec_path).exists() {
         eprintln!("Error: house spec not found: {}", cfg.spec_path);
         return 2;
@@ -208,6 +508,11 @@ pub fn run_simulation_scaffold(cfg: &SimRunConfig) -> i32 {
     if !Path::new(&cfg.preset_path).exists() {
         eprintln!("Error: sensor preset not found: {}", cfg.preset_path);
         return 2;
+    }
+    if let Ok(probe) = load_house_spec(&cfg.spec_path) {
+        if cfg.autonomous || probe.flight_path.mode == "autonomous" {
+            return run_autonomous_simulation(cfg);
+        }
     }
 
     let renderer = match make_renderer(&cfg.renderer_name) {

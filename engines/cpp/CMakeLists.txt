@@ -13,6 +13,9 @@ add_library(hm3d_core STATIC
     src/house.cpp
     src/renderer.cpp
     src/io_png.cpp
+    src/drone_link.cpp
+    src/sim_world.cpp
+    src/pilot.cpp
     src/bundle.cpp
 )
 
@@ -29,6 +32,10 @@ target_compile_options(hm3d_core PRIVATE
 add_executable(hm3d_sim src/sim_main.cpp)
 target_link_libraries(hm3d_sim PRIVATE hm3d_core)
 target_compile_options(hm3d_sim PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(hm3d_pilot src/pilot_main.cpp)
+target_link_libraries(hm3d_pilot PRIVATE hm3d_core)
+target_compile_options(hm3d_pilot PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(hm3d_reconstruct src/reconstruct_main.cpp)
 target_link_libraries(hm3d_reconstruct PRIVATE hm3d_core)

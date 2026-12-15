@@ -1,0 +1,96 @@
+{
+  "schema_version": "0.1.0",
+  "house_id": "single_room_cuboid_floor_spawn",
+  "description": "Milestone 2 Rung 1: Same 5m x 4m x 2.7m light-yellow room with brown closed door and grey glass window, but drone spawns resting on the floor in the SW corner with ZERO prior knowledge of the room.",
+  "ceiling_height_m": 2.7,
+  "texture_difficulty": 1,
+  "floor_color_rgb": [186, 152, 114],
+  "ceiling_color_rgb": [242, 242, 238],
+  "rooms": [
+    {
+      "id": "main_room",
+      "name": "Main Room",
+      "bounds_xy_m": [0.0, 0.0, 5.0, 4.0],
+      "floor_material": "wood_plank"
+    }
+  ],
+  "walls": [
+    {
+      "id": "w_south",
+      "start_xy_m": [0.0, 0.0],
+      "end_xy_m": [5.0, 0.0],
+      "thickness_m": 0.16,
+      "material": "drywall",
+      "color_rgb": [245, 232, 178]
+    },
+    {
+      "id": "w_north",
+      "start_xy_m": [0.0, 4.0],
+      "end_xy_m": [5.0, 4.0],
+      "thickness_m": 0.16,
+      "material": "drywall",
+      "color_rgb": [245, 232, 178]
+    },
+    {
+      "id": "w_west",
+      "start_xy_m": [0.0, 0.0],
+      "end_xy_m": [0.0, 4.0],
+      "thickness_m": 0.16,
+      "material": "drywall",
+      "color_rgb": [245, 232, 178]
+    },
+    {
+      "id": "w_east",
+      "start_xy_m": [5.0, 0.0],
+      "end_xy_m": [5.0, 4.0],
+      "thickness_m": 0.16,
+      "material": "drywall",
+      "color_rgb": [245, 232, 178]
+    }
+  ],
+  "openings": [
+    {
+      "id": "door_north",
+      "wall_id": "w_north",
+      "kind": "doorway",
+      "offset_m": 0.80,
+      "width_m": 0.90,
+      "sill_height_m": 0.0,
+      "height_m": 2.10,
+      "material": "wood_door",
+      "color_rgb": [122, 74, 42]
+    },
+    {
+      "id": "window_north",
+      "wall_id": "w_north",
+      "kind": "window",
+      "offset_m": 2.70,
+      "width_m": 1.40,
+      "sill_height_m": 0.95,
+      "height_m": 1.20,
+      "material": "glass",
+      "color_rgb": [148, 156, 166]
+    }
+  ],
+  "obstacles": [],
+  "lights": [
+    {
+      "id": "ceiling_main",
+      "position_xyz_m": [2.5, 2.0, 2.55],
+      "intensity": 1.0,
+      "color_rgb": [1.0, 0.98, 0.94]
+    }
+  ],
+  "flight_path": {
+    "mode": "autonomous",
+    "drone_radius_m": 0.25,
+    "nominal_speed_mps": 0.70,
+    "closed_loop": true,
+    "spawn_pose_xyz_yaw": [1.05, 1.05, 0.08, 0.35],
+    "max_flight_time_s": 60.0,
+    "waypoints_xyz_m": [
+      [1.05, 1.05, 0.08],
+      [1.05, 1.05, 1.35]
+    ]
+  }
+}

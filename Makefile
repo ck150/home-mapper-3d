@@ -40,6 +40,7 @@ test-unit: test-cpp test-rust
 
 test-conformance: build
 	python3 -m unittest discover -s tests/conformance -p "test_bundle_contract.py" -v
+	python3 -m unittest discover -s tests/conformance -p "test_m2_autonomous.py" -v
 
 test-diff: build
 	python3 -m unittest discover -s tests/conformance -p "test_differential.py" -v

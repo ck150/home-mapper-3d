@@ -1,10 +1,13 @@
 pub mod bvh;
+pub mod drone_link;
 pub mod house;
 pub mod io;
 pub mod json;
 pub mod math;
+pub mod pilot;
 pub mod renderer;
 pub mod rng;
+pub mod sim_world;
 
 #[cfg(test)]
 mod tests {

@@ -265,6 +265,15 @@ HouseSpec load_house_spec(const std::string& path) {
     spec.flight_path.nominal_speed_mps = fp.at("nominal_speed_mps").as_number();
     spec.flight_path.closed_loop = fp.at("closed_loop").as_bool();
     if (fp.has("num_frames")) spec.flight_path.num_frames = fp.at("num_frames").as_int();
+    if (fp.has("spawn_pose_xyz_yaw")) {
+        const auto& sp = fp.at("spawn_pose_xyz_yaw").as_array();
+        spec.flight_path.spawn_pose_xyz_yaw = {
+            sp[0].as_number(), sp[1].as_number(), sp[2].as_number(), sp[3].as_number()
+        };
+    }
+    if (fp.has("max_flight_time_s")) {
+        spec.flight_path.max_flight_time_s = fp.at("max_flight_time_s").as_number();
+    }
     if (fp.has("orbit_center_xy_m")) {
         const auto& c = fp.at("orbit_center_xy_m").as_array();
         spec.flight_path.orbit_center_xy_m = {c[0].as_number(), c[1].as_number()};
@@ -633,15 +642,150 @@ std::vector<TrajectorySample> generate_trajectory(const HouseSpec& spec, double 
     return samples;
 }
 
-double compute_min_clearance_m(const CompiledHouse& compiled, const Vec3& pos_world) {
+double compute_min_clearance_m(const CompiledHouse& compiled, const Vec3& pos_world, bool include_floor) {
     double min_d2 = std::numeric_limits<double>::infinity();
     for (const auto& tri : compiled.scene.triangles()) {
+        if (!include_floor && tri.material_id == kMatFloor) {
+            continue;
+        }
         const double d2 = point_triangle_dist_sq(pos_world, tri.v0, tri.v1, tri.v2);
         if (d2 < min_d2) {
             min_d2 = d2;
         }
     }
     return std::sqrt(min_d2);
+}
+
+std::string serialize_calibration_json(const SensorPreset& preset) {
+    auto fmt_mat4 = [](const Mat4& m) {
+        std::ostringstream ss;
+        ss << std::fixed << std::setprecision(6) << "[";
+        for (size_t i = 0; i < 16; ++i) {
+            if (i > 0) ss << ", ";
+            ss << m.m[i];
+        }
+        ss << "]";
+        return ss.str();
+    };
+    auto fmt_vec3 = [](const Vec3& v) {
+        std::ostringstream ss;
+        ss << std::fixed << std::setprecision(6)
+           << "[" << v.x << ", " << v.y << ", " << v.z << "]";
+        return ss.str();
+    };
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(6);
+    ss << "{\n  \"schema_version\": \"0.1.0\",\n  \"cameras\": [\n";
+    for (size_t i = 0; i < preset.cameras.size(); ++i) {
+        const auto& c = preset.cameras[i];
+        const auto intr = c.intrinsics();
+        ss << "    {\n"
+           << "      \"id\": \"" << c.id << "\",\n"
+           << "      \"width\": " << c.width << ",\n"
+           << "      \"height\": " << c.height << ",\n"
+           << "      \"rate_hz\": " << c.rate_hz << ",\n"
+           << "      \"intrinsics\": {\"fx\": " << intr.fx << ", \"fy\": " << intr.fy
+           << ", \"cx\": " << intr.cx << ", \"cy\": " << intr.cy << "},\n"
+           << "      \"distortion\": {\"model\": \"brown_conrady\", \"k1\": " << c.distortion.k1
+           << ", \"k2\": " << c.distortion.k2 << ", \"p1\": " << c.distortion.p1
+           << ", \"p2\": " << c.distortion.p2 << ", \"k3\": " << c.distortion.k3 << "},\n"
+           << "      \"T_body_from_cam\": " << fmt_mat4(c.T_body_from_cam) << "\n"
+           << "    }" << (i + 1 < preset.cameras.size() ? "," : "") << "\n";
+    }
+    ss << "  ],\n  \"ir_sensors\": [\n";
+    for (size_t i = 0; i < preset.ir_sensors.size(); ++i) {
+        const auto& ir = preset.ir_sensors[i];
+        ss << "    {\n"
+           << "      \"id\": \"" << ir.id << "\",\n"
+           << "      \"kind\": \"" << ir.kind << "\",\n"
+           << "      \"rate_hz\": " << ir.rate_hz << ",\n"
+           << "      \"min_range_m\": " << ir.min_range_m << ",\n"
+           << "      \"max_range_m\": " << ir.max_range_m << ",\n"
+           << "      \"range_noise_sigma_m\": " << ir.range_noise_sigma_m << ",\n"
+           << "      \"rays\": [\n";
+        for (size_t r = 0; r < ir.rays.size(); ++r) {
+            ss << "        {\"origin_body\": " << fmt_vec3(ir.rays[r].origin_body)
+               << ", \"dir_body\": " << fmt_vec3(ir.rays[r].dir_body) << "}"
+               << (r + 1 < ir.rays.size() ? "," : "") << "\n";
+        }
+        ss << "      ]\n"
+           << "    }" << (i + 1 < preset.ir_sensors.size() ? "," : "") << "\n";
+    }
+    ss << "  ],\n  \"imu\": {\n"
+       << "    \"rate_hz\": " << preset.imu.rate_hz << ",\n"
+       << "    \"accel_noise_sigma_mps2\": " << preset.imu.accel_noise_sigma_mps2 << ",\n"
+       << "    \"gyro_noise_sigma_rps\": " << preset.imu.gyro_noise_sigma_rps << ",\n"
+       << "    \"attitude_noise_sigma_rad\": " << preset.imu.attitude_noise_sigma_rad << ",\n"
+       << "    \"odom_drift_rate_per_m\": " << preset.imu.odom_drift_rate_per_m << "\n"
+       << "  }\n}\n";
+    return ss.str();
+}
+
+std::string serialize_walls_gt_json(const CompiledHouse& compiled) {
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(6);
+    ss << "{\n  \"schema_version\": \"0.1.0\",\n  \"walls\": [\n";
+    for (size_t i = 0; i < compiled.walls.size(); ++i) {
+        const auto& w = compiled.walls[i];
+        const double dx = w.end_xy_m[0] - w.start_xy_m[0];
+        const double dy = w.end_xy_m[1] - w.start_xy_m[1];
+        const double len = std::hypot(dx, dy);
+        ss << "    {\n"
+           << "      \"id\": \"" << w.id << "\",\n"
+           << "      \"start_xy_m\": [" << w.start_xy_m[0] << ", " << w.start_xy_m[1] << "],\n"
+           << "      \"end_xy_m\": [" << w.end_xy_m[0] << ", " << w.end_xy_m[1] << "],\n"
+           << "      \"length_m\": " << len << ",\n"
+           << "      \"thickness_m\": " << w.thickness_m << ",\n"
+           << "      \"height_m\": " << w.height_m << ",\n"
+           << "      \"material\": \"" << w.material << "\",\n"
+           << "      \"color_rgb\": [" << static_cast<int>(w.color_rgb[0]) << ", "
+           << static_cast<int>(w.color_rgb[1]) << ", " << static_cast<int>(w.color_rgb[2]) << "]\n"
+           << "    }" << (i + 1 < compiled.walls.size() ? "," : "") << "\n";
+    }
+    ss << "  ]\n}\n";
+    return ss.str();
+}
+
+std::string serialize_openings_gt_json(const CompiledHouse& compiled) {
+    auto fmt_vec3 = [](const Vec3& v) {
+        std::ostringstream ss;
+        ss << std::fixed << std::setprecision(6)
+           << "[" << v.x << ", " << v.y << ", " << v.z << "]";
+        return ss.str();
+    };
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(6);
+    ss << "{\n  \"schema_version\": \"0.1.0\",\n  \"openings\": [\n";
+    for (size_t i = 0; i < compiled.openings.size(); ++i) {
+        const auto& o = compiled.openings[i];
+        ss << "    {\n"
+           << "      \"id\": \"" << o.spec.id << "\",\n"
+           << "      \"wall_id\": \"" << o.spec.wall_id << "\",\n"
+           << "      \"kind\": \"" << o.spec.kind << "\",\n"
+           << "      \"material\": \"" << o.spec.material << "\",\n"
+           << "      \"offset_m\": " << o.spec.offset_m << ",\n"
+           << "      \"width_m\": " << o.spec.width_m << ",\n"
+           << "      \"sill_height_m\": " << o.spec.sill_height_m << ",\n"
+           << "      \"height_m\": " << o.spec.height_m << ",\n"
+           << "      \"panel_thickness_m\": " << o.panel_thickness_m << ",\n"
+           << "      \"color_rgb\": [" << static_cast<int>(o.spec.color_rgb[0]) << ", "
+           << static_cast<int>(o.spec.color_rgb[1]) << ", " << static_cast<int>(o.spec.color_rgb[2]) << "],\n"
+           << "      \"panel_center_world\": " << fmt_vec3(o.panel_center_world) << ",\n"
+           << "      \"wall_normal\": " << fmt_vec3(o.wall_normal) << ",\n"
+           << "      \"inner_corners_plus\": ["
+           << fmt_vec3(o.inner_corners_plus[0]) << ", "
+           << fmt_vec3(o.inner_corners_plus[1]) << ", "
+           << fmt_vec3(o.inner_corners_plus[2]) << ", "
+           << fmt_vec3(o.inner_corners_plus[3]) << "],\n"
+           << "      \"inner_corners_minus\": ["
+           << fmt_vec3(o.inner_corners_minus[0]) << ", "
+           << fmt_vec3(o.inner_corners_minus[1]) << ", "
+           << fmt_vec3(o.inner_corners_minus[2]) << ", "
+           << fmt_vec3(o.inner_corners_minus[3]) << "]\n"
+           << "    }" << (i + 1 < compiled.openings.size() ? "," : "") << "\n";
+    }
+    ss << "  ]\n}\n";
+    return ss.str();
 }
 
 bool write_house_ply(const std::string& path, const std::vector<Triangle>& tris) {

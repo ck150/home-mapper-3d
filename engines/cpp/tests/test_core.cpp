@@ -3,10 +3,13 @@
 #include <iostream>
 
 #include "hm3d/bvh.hpp"
+#include "hm3d/drone_link.hpp"
 #include "hm3d/house.hpp"
 #include "hm3d/json.hpp"
 #include "hm3d/math.hpp"
+#include "hm3d/pilot.hpp"
 #include "hm3d/renderer.hpp"
+#include "hm3d/sim_world.hpp"
 
 using namespace hm3d;
 
@@ -88,6 +91,72 @@ void test_bvh_and_renderer_exact_depth() {
     expect(approx(out1.depth_m[center], 3.0, 1e-4), "center depth mismatch");
 }
 
+void test_safety_shield_and_watchdog() {
+    // Minimal 4x4x2.7 room
+    HouseSpec h;
+    h.house_id = "test_box";
+    h.ceiling_height_m = 2.7;
+    h.rooms.push_back(RoomSpec{"r0", "Box", {0, 0, 4, 4}, "wood_plank"});
+    h.walls.push_back(WallSpec{"s", {0, 0}, {4, 0}, 0.16, 2.7, "drywall", {240, 230, 180}});
+    h.walls.push_back(WallSpec{"n", {0, 4}, {4, 4}, 0.16, 2.7, "drywall", {240, 230, 180}});
+    h.walls.push_back(WallSpec{"w", {0, 0}, {0, 4}, 0.16, 2.7, "drywall", {240, 230, 180}});
+    h.walls.push_back(WallSpec{"e", {4, 0}, {4, 4}, 0.16, 2.7, "drywall", {240, 230, 180}});
+    h.flight_path.drone_radius_m = 0.25;
+    h.flight_path.spawn_pose_xyz_yaw = {2.0, 2.0, 1.35, 0.0};
+
+    SensorPreset p;
+    CameraPreset c;
+    c.width = 64;
+    c.height = 48;
+    c.T_body_from_cam = default_body_from_front_cam();
+    p.cameras.push_back(c);
+
+    IrSensorPreset lidar;
+    lidar.id = "lidar_360";
+    lidar.kind = "planar_lidar_2d";
+    lidar.range_noise_sigma_m = 0.0;
+    for (int i = 0; i < 360; ++i) {
+        const double a = (2.0 * 3.14159265358979323846 * i) / 360.0;
+        lidar.rays.push_back({{0, 0, 0.06}, {std::cos(a), std::sin(a), 0.0}});
+    }
+    p.ir_sensors.push_back(lidar);
+
+    IrSensorPreset tof;
+    tof.id = "tof_vertical";
+    tof.kind = "fixed_beams";
+    tof.range_noise_sigma_m = 0.0;
+    tof.rays.push_back({{0, 0, -0.04}, {0, 0, -1.0}});
+    tof.rays.push_back({{0, 0, 0.08}, {0, 0, 1.0}});
+    p.ir_sensors.push_back(tof);
+
+    // 1. Raw-LiDAR Safety Shield blocks full-speed command straight into East wall
+    {
+        SimWorld world(h, p, make_renderer("cpu_bvh_raytracer"), 1);
+        for (int t = 0; t < 60; ++t) {
+            ControlSetpoint suicidal;
+            suicidal.mode_cmd = ModeCmd::Velocity;
+            suicidal.vx_body_mps = 0.90;
+            world.step(suicidal);
+        }
+        expect(world.summary().collision_count == 0, "Safety shield failed to prevent wall collision");
+        expect(world.summary().safety_shield_activations > 0, "Safety shield never triggered");
+        expect(world.summary().min_wall_clearance_m >= 0.25, "Clearance violated drone radius");
+    }
+
+    // 2. Heartbeat Watchdog triggers FailsafeHover -> FailsafeLand -> Landed on link blackout
+    {
+        SimWorld world(h, p, make_renderer("cpu_bvh_raytracer"), 2);
+        for (int t = 0; t < 80; ++t) {
+            world.step(std::nullopt);
+            if (world.flight_state() == FlightState::Landed) break;
+        }
+        expect(world.summary().failsafe_hover_ticks > 0, "Watchdog did not enter FAILSAFE_HOVER");
+        expect(world.summary().failsafe_land_ticks > 0, "Watchdog did not enter FAILSAFE_LAND");
+        expect(world.flight_state() == FlightState::Landed, "Watchdog did not safely land drone");
+        expect(world.summary().collision_count == 0, "Watchdog landing collided");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -95,6 +164,7 @@ int main() {
     test_brown_conrady_roundtrip();
     test_json_parser();
     test_bvh_and_renderer_exact_depth();
+    test_safety_shield_and_watchdog();
     std::cout << "All C++ core tests passed.\n";
     return 0;
 }

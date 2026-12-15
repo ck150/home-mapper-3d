@@ -13,5 +13,9 @@ name = "hm3d_sim"
 path = "src/bin/hm3d_sim.rs"
 
 [[bin]]
+name = "hm3d_pilot"
+path = "src/bin/hm3d_pilot.rs"
+
+[[bin]]
 name = "hm3d_reconstruct"
 path = "src/bin/hm3d_reconstruct.rs"

@@ -2,36 +2,22 @@
 
 An end-to-end, locally executed **Drone-to-3D Home Automation Digital Twin** pipeline built purely with classical computer vision, computational geometry, and deterministic physics.
 
-> **Status:** Barebone Scaffold Complete — Ready for Milestone 1 Implementation
+> **Status:** Milestone 1 (Scenario 1) Complete — Building Milestone 2 (Autonomous Exploration Pilot)
 
-## Vision & Two-Part Separation
+## Vision & Architecture Split
 
-In real deployments, indoor mapping drones fly through a house capturing **RGB camera feeds**, **directional IR/ToF wall-distance sensors**, and **noisy IMU telemetry**, writing the capture to storage in a predefined format. Our core **3D-Modeller Engine** ingests that stored capture and outputs a clean, metric-accurate 3D architectural model for spatial coverage analysis (CCTV, mmWave, Wi-Fi/RF attenuation) and virtual IoT rule verification.
-
-Because we do not have physical drones yet, the project is cleanly split into two decoupled parts connected strictly by an on-disk **Capture Bundle Contract**:
-
-1. **Part 1 — Synthetic Drone Simulator *(stand-in for a real drone)*:** Compiles a parametric `house_spec.json` into a virtual 3D house, flies a deterministic multi-room flight path, renders RGB camera frames, fires physical IR distance rays + noisy IMU telemetry into `sensor_stream/`, and exports exact `ground_truth/` strictly for automated grading.
-2. **Part 2 — The 3D-Modeller Engine *(the core product)*:** Reads **only** `sensor_stream/`—blind to whether it came from our simulator or a real drone's SD card—and reconstructs a metric 3D architectural model, verified in centimeters against `ground_truth/`.
-
-## Hard Constraints & Target Desktop Environment
-
-1. **Zero ML / AI Inference:** Purely classical CV, computational geometry, and deterministic math/physics.
-2. **100% Synthetic & Offline-Buildable:** Built and verified on a constrained Linux desktop (**4 CPU cores, 16 GB RAM, >200 GB disk, no internet, no GPU, no Docker, no `apt-get`, no native desktop GUI toolkits, partial offline package mirrors**).
-3. **Minimal Vendored Dependencies:** Zero external dependencies by default across C++20, Rust, and the Python 3.12 test harness; tiny vendored libraries go in `third_party/` only when clearly justified.
-4. **Verifiable Engineering Over Demos:** Shared conformance tests, quantitative error metrics, and cross-engine differential verification.
-
-## Pipeline Architecture
+In real deployments, an autonomous indoor mapping drone is placed on the floor of an unknown house. Running a **classical, zero-ML pilot** (either onboard or on a nearby phone/Linux box connected over Wi-Fi), the drone takes off, maps the unknown environment in real time from its **RGB camera**, **directional IR/ToF distance sensors**, and **IMU**, explores every reachable room while avoiding walls/glass/obstacles, captures full visual coverage, and returns safely to land—recording `sensor_stream/` onto storage. Afterward, our offline **3D-Modeller Engine** ingests that recorded `sensor_stream/` to produce a metric, colored 3D architectural digital twin for smart-home coverage raycasting and virtual IoT rule verification.
 
 ```mermaid
 flowchart LR
-    Spec["specs/houses/*.json\n+ specs/presets/*.json"] --> M1["Part 1 (Milestone 1)\nCPU BVH Drone Simulator\n(C++20 & Rust in parallel)"]
-    M1 --> Bundle["Capture Bundle\nsensor_stream/ | ground_truth/"]
-    Bundle -- "sensor_stream/ ONLY" --> M2["Part 2 (Milestone 2)\nClassical 3D-Modeller Engine"]
-    Bundle -. "ground_truth/ ONLY" .-> Eval["Conformance & Metric Evaluator"]
-    M2 --> Model["Reconstructed 3D House\n(Watertight Mesh + Semantic Walls)"]
-    Model --> Eval
-    Model --> M3["Milestone 3\nNode 22 + Chrome/Playwright\n3D Digital Twin & RF Raycaster"]
-    M3 --> M4["Milestone 4\nVirtual IoT State Machine\n& Rule Verifier"]
+    House["Synthetic 3D House\n(house_spec.json -> BVH)"] --> M1["Milestone 1\nSimWorld + Onboard Safety Shield\n(Stand-in for Real House + Drone)"]
+    M1 -- "Live Video + IR Scans + IMU\n(DroneLink / Wi-Fi)" --> M2["Milestone 2\nhm3d_pilot (100% Blind)\nSLAM + Frontiers + Visual Coverage"]
+    M2 -- "Velocity / Yaw Setpoints\n+ Heartbeat" --> M1
+    M2 -- "Recorded sensor_stream/" --> M3["Milestone 3\nhm3d_reconstruct\nOffline Colored 3D-Modeller"]
+    M1 -. "ground_truth/ ONLY" .-> Eval["Conformance & Metric Evaluator"]
+    M3 --> Eval
+    M3 --> M4["Milestone 4\n3D Digital Twin & Spatial Raycasting"]
+    M4 --> M5["Milestone 5\nVirtual IoT & Rule Verifier"]
 ```
 
 ## Locked Architectural Decisions
@@ -87,11 +73,11 @@ make test
 ## Roadmap
 
 - [x] **Phase 0 — Architecture, Contracts & Barebone Scaffold:** Dual C++20/Rust CLI skeletons, BVH raycaster foundation, lossless PNG/depth writers, schemas, and shared conformance/differential harness.
-- [x] **Milestone 1 (Scenario 1) — Single-Room Cuboid Simulator:** Parametric house compiler (light-yellow walls, recessed brown closed door, framed grey glass window, wood floor, ceiling), inward-across collision-checked 360° orbit, multithreaded Brown-Conrady BVH raytracer, 360° IR LiDAR (with glass pass-through & grazing dropout) + vertical ToF + noisy IMU, and automated reprojection/color/depth/IR verification.
-- [ ] **Milestone 1 (Scenario 2) — Multi-Room Apartment Simulator:** Extend smooth $C^2$ multi-room spline trajectories through open doorways (`apartment_4room.json`) with furniture obstacles and motion-blur subframes.
-- [ ] **Milestone 2 — Classical 3D-Modeller Engine:** Fuse `sensor_stream/` (IR scans + ToF + RGB visual odometry + IMU) via scan matching, loop-closure pose graph optimization, free-space ray carving, and RANSAC plane fitting into a watertight cm-accurate architectural mesh.
-- [ ] **Milestone 3 — 3D Digital Twin & Spatial Raycasting:** Interactive Node 22 + Chrome cutaway viewer backed by our native BVH raycaster for camera FoV, occlusion, and multi-wall RF/mmWave attenuation, verified via Playwright.
-- [ ] **Milestone 4 — Virtual IoT & Rule Verification:** Deterministic simulated smart-home event bus + formal state-space checker for deadlocks and oscillating automation rules.
+- [x] **Milestone 1 (Scenario 1) — Synthetic Drone Physics & Sensor Simulator:** Parametric house compiler (light-yellow walls, recessed brown closed door, framed grey glass window, wood floor, ceiling), multithreaded Brown-Conrady BVH raytracer, 360° IR LiDAR (glass pass-through & grazing dropout) + vertical ToF + noisy IMU, and automated reprojection/color/depth/IR verification.
+- [ ] **Milestone 2 — Autonomous Indoor Exploration Drone Pilot (`hm3d_pilot`):** Dual-channel `DroneLink` (in-process + localhost TCP Wi-Fi companion mode), onboard Heartbeat Watchdog + Raw-LiDAR Safety Shield, Olson (2009) Multi-Resolution Correlative Scan Matching, glass-aware log-odds occupancy grid, Felzenszwalb O(N) ESDF, FUEL-style frontier + visual wall-coverage ATSP planning, and GBPlanner2-style multi-room topological exploration.
+- [ ] **Milestone 3 — Classical 3D-Modeller Engine (`hm3d_reconstruct`):** Offline fusion of recorded `sensor_stream/` into a watertight, cm-accurate colored 3D architectural mesh + semantic wall/opening JSON.
+- [ ] **Milestone 4 — 3D Digital Twin & Spatial Raycasting:** Interactive Node 22 + Chrome cutaway viewer backed by our native BVH raycaster for camera FoV, occlusion, and multi-wall RF/mmWave attenuation, verified via Playwright.
+- [ ] **Milestone 5 — Virtual IoT & Rule Verification:** Deterministic simulated smart-home event bus + formal state-space checker for deadlocks and oscillating automation rules.
 
 ## License
 

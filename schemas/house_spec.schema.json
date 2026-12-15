@@ -124,10 +124,17 @@
       "type": "object",
       "required": ["drone_radius_m", "nominal_speed_mps", "closed_loop", "waypoints_xyz_m"],
       "properties": {
-        "mode": { "type": "string", "enum": ["waypoints", "orbit_inward"] },
+        "mode": { "type": "string", "enum": ["waypoints", "orbit_inward", "autonomous"] },
         "drone_radius_m": { "type": "number", "exclusiveMinimum": 0.05 },
         "nominal_speed_mps": { "type": "number", "exclusiveMinimum": 0.1 },
         "closed_loop": { "type": "boolean" },
+        "spawn_pose_xyz_yaw": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "max_flight_time_s": { "type": "number", "exclusiveMinimum": 5.0 },
         "num_frames": { "type": "integer", "minimum": 2 },
         "orbit_center_xy_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
         "orbit_radius_xy_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
