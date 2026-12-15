@@ -1,0 +1,17 @@
+[package]
+name = "hm3d_rust"
+version = "0.1.0"
+edition = "2021"
+description = "Home Mapper 3D parallel Rust engine (zero external crates by default for offline builds)"
+
+[dependencies]
+# Intentionally empty: keep offline builds mirror-proof.
+# Vendor minimal crates under ../../third_party/ only when strictly justified.
+
+[[bin]]
+name = "hm3d_sim"
+path = "src/bin/hm3d_sim.rs"
+
+[[bin]]
+name = "hm3d_reconstruct"
+path = "src/bin/hm3d_reconstruct.rs"

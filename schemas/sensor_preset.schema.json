@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://home-mapper-3d.local/schemas/sensor_preset.schema.json",
+  "title": "Home Mapper 3D Drone Sensor Rig Preset",
+  "type": "object",
+  "required": ["schema_version", "preset_id", "cameras", "ir_sensors", "imu"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "0.1.0" },
+    "preset_id": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "cameras": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "width", "height", "rate_hz", "hfov_deg", "distortion", "T_body_from_cam"],
+        "properties": {
+          "id": { "type": "string" },
+          "width": { "type": "integer", "minimum": 64 },
+          "height": { "type": "integer", "minimum": 64 },
+          "rate_hz": { "type": "number", "exclusiveMinimum": 0.0 },
+          "hfov_deg": { "type": "number", "exclusiveMinimum": 20.0, "maximum": 150.0 },
+          "motion_blur_subframes": { "type": "integer", "minimum": 1, "maximum": 16 },
+          "pixel_noise_sigma": { "type": "number", "minimum": 0.0 },
+          "distortion": {
+            "type": "object",
+            "required": ["model", "k1", "k2", "p1", "p2", "k3"],
+            "properties": {
+              "model": { "type": "string", "const": "brown_conrady" },
+              "k1": { "type": "number" },
+              "k2": { "type": "number" },
+              "p1": { "type": "number" },
+              "p2": { "type": "number" },
+              "k3": { "type": "number" }
+            }
+          },
+          "T_body_from_cam": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 16,
+            "maxItems": 16
+          }
+        }
+      }
+    },
+    "ir_sensors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "rate_hz", "min_range_m", "max_range_m", "range_noise_sigma_m", "ray_pattern"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["planar_lidar_2d", "fixed_beams", "tof_grid"] },
+          "rate_hz": { "type": "number", "exclusiveMinimum": 0.0 },
+          "min_range_m": { "type": "number", "minimum": 0.01 },
+          "max_range_m": { "type": "number", "exclusiveMinimum": 0.5 },
+          "range_noise_sigma_m": { "type": "number", "minimum": 0.0 },
+          "grazing_dropout_deg": { "type": "number", "minimum": 0.0, "maximum": 89.9 },
+          "glass_passthrough_prob": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "ray_pattern": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "type": "string", "enum": ["ring_360", "explicit_rays", "grid_cone"] },
+              "origin_body": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "num_beams": { "type": "integer", "minimum": 1 },
+              "elevation_deg": { "type": "number" },
+              "rays": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["origin_body", "dir_body"],
+                  "properties": {
+                    "origin_body": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "dir_body": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "imu": {
+      "type": "object",
+      "required": ["rate_hz", "accel_noise_sigma_mps2", "gyro_noise_sigma_rps", "attitude_noise_sigma_rad", "odom_drift_rate_per_m"],
+      "properties": {
+        "rate_hz": { "type": "number", "exclusiveMinimum": 0.0 },
+        "accel_noise_sigma_mps2": { "type": "number", "minimum": 0.0 },
+        "gyro_noise_sigma_rps": { "type": "number", "minimum": 0.0 },
+        "attitude_noise_sigma_rad": { "type": "number", "minimum": 0.0 },
+        "odom_drift_rate_per_m": { "type": "number", "minimum": 0.0 }
+      }
+    }
+  }
+}

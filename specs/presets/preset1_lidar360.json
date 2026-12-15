@@ -1,0 +1,72 @@
+{
+  "schema_version": "0.1.0",
+  "preset_id": "preset1_lidar360",
+  "description": "Preset 1: Front wide-angle RGB camera + 360-degree planar IR LiDAR (1 deg spacing) + upward/downward ToF beams + noisy IMU.",
+  "cameras": [
+    {
+      "id": "cam0",
+      "width": 640,
+      "height": 480,
+      "rate_hz": 10.0,
+      "hfov_deg": 95.0,
+      "motion_blur_subframes": 1,
+      "pixel_noise_sigma": 0.004,
+      "distortion": {
+        "model": "brown_conrady",
+        "k1": -0.08,
+        "k2": 0.015,
+        "p1": 0.0,
+        "p2": 0.0,
+        "k3": 0.0
+      },
+      "T_body_from_cam": [
+        0.0, 0.0, 1.0, 0.08,
+        -1.0, 0.0, 0.0, 0.0,
+        0.0, -1.0, 0.0, 0.02,
+        0.0, 0.0, 0.0, 1.0
+      ]
+    }
+  ],
+  "ir_sensors": [
+    {
+      "id": "lidar_360",
+      "kind": "planar_lidar_2d",
+      "rate_hz": 10.0,
+      "min_range_m": 0.12,
+      "max_range_m": 12.0,
+      "range_noise_sigma_m": 0.015,
+      "grazing_dropout_deg": 82.0,
+      "glass_passthrough_prob": 0.85,
+      "ray_pattern": {
+        "type": "ring_360",
+        "origin_body": [0.0, 0.0, 0.06],
+        "num_beams": 360,
+        "elevation_deg": 0.0
+      }
+    },
+    {
+      "id": "tof_vertical",
+      "kind": "fixed_beams",
+      "rate_hz": 10.0,
+      "min_range_m": 0.05,
+      "max_range_m": 6.0,
+      "range_noise_sigma_m": 0.010,
+      "grazing_dropout_deg": 80.0,
+      "glass_passthrough_prob": 0.85,
+      "ray_pattern": {
+        "type": "explicit_rays",
+        "rays": [
+          { "origin_body": [0.0, 0.0, -0.04], "dir_body": [0.0, 0.0, -1.0] },
+          { "origin_body": [0.0, 0.0, 0.08], "dir_body": [0.0, 0.0, 1.0] }
+        ]
+      }
+    }
+  ],
+  "imu": {
+    "rate_hz": 100.0,
+    "accel_noise_sigma_mps2": 0.05,
+    "gyro_noise_sigma_rps": 0.008,
+    "attitude_noise_sigma_rad": 0.015,
+    "odom_drift_rate_per_m": 0.02
+  }
+}
