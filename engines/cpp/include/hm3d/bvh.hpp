@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -54,7 +55,12 @@ struct Aabb {
 class BvhScene {
 public:
     void build(std::vector<Triangle> triangles);
-    std::optional<Hit> intersect(const Ray& ray, double t_min = 1e-5, double t_max = 1e6) const;
+    std::optional<Hit> intersect(
+        const Ray& ray,
+        double t_min = 1e-5,
+        double t_max = 1e6,
+        uint32_t skip_material_id = 0xFFFFFFFFu
+    ) const;
     const std::vector<Triangle>& triangles() const { return triangles_; }
 
 private:
@@ -67,7 +73,14 @@ private:
     };
 
     int build_node(std::vector<size_t>& indices, size_t start, size_t end);
-    void intersect_node(int node_idx, const Ray& ray, double t_min, double& closest_t, std::optional<Hit>& best) const;
+    void intersect_node(
+        int node_idx,
+        const Ray& ray,
+        double t_min,
+        uint32_t skip_material_id,
+        double& closest_t,
+        std::optional<Hit>& best
+    ) const;
 
     std::vector<Triangle> triangles_;
     std::vector<size_t> tri_indices_;

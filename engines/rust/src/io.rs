@@ -2,9 +2,14 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
 
-use crate::bvh::{BvhScene, Ray, Triangle};
-use crate::math::{default_body_from_front_cam, Mat4, Vec3};
-use crate::renderer::{make_renderer, CameraIntrinsics};
+use crate::bvh::Ray;
+use crate::house::{
+    compile_house, compute_min_clearance_m, generate_trajectory, load_house_spec,
+    load_sensor_preset, write_house_ply, CompiledHouse, SensorPreset, MAT_GLASS,
+};
+use crate::math::{Mat4, Vec3};
+use crate::renderer::{make_renderer, RenderOptions};
+use crate::rng::SplitMix64;
 
 fn append_be32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_be_bytes());
@@ -103,86 +108,96 @@ pub struct SimRunConfig {
     pub dry_run: bool,
 }
 
-fn build_scaffold_box_scene() -> BvhScene {
-    let mut tris = Vec::new();
-    let mut add_quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3, n: Vec3, rgb: [u8; 3], mat: u32| {
-        tris.push(Triangle {
-            v0: a,
-            v1: b,
-            v2: c,
-            normal: n,
-            albedo: rgb,
-            material_id: mat,
-        });
-        tris.push(Triangle {
-            v0: a,
-            v1: c,
-            v2: d,
-            normal: n,
-            albedo: rgb,
-            material_id: mat,
-        });
-    };
-    add_quad(
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(4.0, 0.0, 0.0),
-        Vec3::new(4.0, 4.0, 0.0),
-        Vec3::new(0.0, 4.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-        [170, 145, 115],
-        1,
-    );
-    add_quad(
-        Vec3::new(0.0, 0.0, 2.7),
-        Vec3::new(0.0, 4.0, 2.7),
-        Vec3::new(4.0, 4.0, 2.7),
-        Vec3::new(4.0, 0.0, 2.7),
-        Vec3::new(0.0, 0.0, -1.0),
-        [235, 235, 235],
-        2,
-    );
-    add_quad(
-        Vec3::new(0.0, 4.0, 0.0),
-        Vec3::new(4.0, 4.0, 0.0),
-        Vec3::new(4.0, 4.0, 2.7),
-        Vec3::new(0.0, 4.0, 2.7),
-        Vec3::new(0.0, -1.0, 0.0),
-        [210, 215, 220],
-        3,
-    );
-    add_quad(
-        Vec3::new(4.0, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 2.7),
-        Vec3::new(4.0, 0.0, 2.7),
-        Vec3::new(0.0, 1.0, 0.0),
-        [210, 215, 220],
-        3,
-    );
-    add_quad(
-        Vec3::new(4.0, 4.0, 0.0),
-        Vec3::new(4.0, 0.0, 0.0),
-        Vec3::new(4.0, 0.0, 2.7),
-        Vec3::new(4.0, 4.0, 2.7),
-        Vec3::new(-1.0, 0.0, 0.0),
-        [195, 205, 215],
-        3,
-    );
-    add_quad(
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, 4.0, 0.0),
-        Vec3::new(0.0, 4.0, 2.7),
-        Vec3::new(0.0, 0.0, 2.7),
-        Vec3::new(1.0, 0.0, 0.0),
-        [195, 205, 215],
-        3,
-    );
-    BvhScene::build(tris)
-}
-
 fn format_mat4_json(m: &Mat4) -> String {
     let parts: Vec<String> = m.m.iter().map(|v| format!("{:.6}", v)).collect();
     format!("[{}]", parts.join(", "))
+}
+
+fn format_vec3_json(v: Vec3) -> String {
+    format!("[{:.6}, {:.6}, {:.6}]", v.x, v.y, v.z)
+}
+
+fn build_calibration_json(preset: &SensorPreset) -> String {
+    let mut s = String::from("{\n  \"schema_version\": \"0.1.0\",\n  \"cameras\": [\n");
+    for (i, c) in preset.cameras.iter().enumerate() {
+        let intr = c.intrinsics();
+        let comma = if i + 1 < preset.cameras.len() { "," } else { "" };
+        s.push_str(&format!(
+            "    {{\n      \"id\": \"{}\",\n      \"width\": {},\n      \"height\": {},\n      \"rate_hz\": {:.6},\n      \"intrinsics\": {{\"fx\": {:.6}, \"fy\": {:.6}, \"cx\": {:.6}, \"cy\": {:.6}}},\n      \"distortion\": {{\"model\": \"brown_conrady\", \"k1\": {:.6}, \"k2\": {:.6}, \"p1\": {:.6}, \"p2\": {:.6}, \"k3\": {:.6}}},\n      \"T_body_from_cam\": {}\n    }}{}\n",
+            c.id, c.width, c.height, c.rate_hz, intr.fx, intr.fy, intr.cx, intr.cy,
+            c.distortion.k1, c.distortion.k2, c.distortion.p1, c.distortion.p2, c.distortion.k3,
+            format_mat4_json(&c.t_body_from_cam), comma
+        ));
+    }
+    s.push_str("  ],\n  \"ir_sensors\": [\n");
+    for (i, ir) in preset.ir_sensors.iter().enumerate() {
+        let comma = if i + 1 < preset.ir_sensors.len() { "," } else { "" };
+        s.push_str(&format!(
+            "    {{\n      \"id\": \"{}\",\n      \"kind\": \"{}\",\n      \"rate_hz\": {:.6},\n      \"min_range_m\": {:.6},\n      \"max_range_m\": {:.6},\n      \"range_noise_sigma_m\": {:.6},\n      \"rays\": [\n",
+            ir.id, ir.kind, ir.rate_hz, ir.min_range_m, ir.max_range_m, ir.range_noise_sigma_m
+        ));
+        for (r, ray) in ir.rays.iter().enumerate() {
+            let rcomma = if r + 1 < ir.rays.len() { "," } else { "" };
+            s.push_str(&format!(
+                "        {{\"origin_body\": {}, \"dir_body\": {}}}{}\n",
+                format_vec3_json(ray.origin_body),
+                format_vec3_json(ray.dir_body),
+                rcomma
+            ));
+        }
+        s.push_str(&format!("      ]\n    }}{}\n", comma));
+    }
+    s.push_str(&format!(
+        "  ],\n  \"imu\": {{\n    \"rate_hz\": {:.6},\n    \"accel_noise_sigma_mps2\": {:.6},\n    \"gyro_noise_sigma_rps\": {:.6},\n    \"attitude_noise_sigma_rad\": {:.6},\n    \"odom_drift_rate_per_m\": {:.6}\n  }}\n}}\n",
+        preset.imu.rate_hz,
+        preset.imu.accel_noise_sigma_mps2,
+        preset.imu.gyro_noise_sigma_rps,
+        preset.imu.attitude_noise_sigma_rad,
+        preset.imu.odom_drift_rate_per_m
+    ));
+    s
+}
+
+fn build_walls_gt_json(compiled: &CompiledHouse) -> String {
+    let mut s = String::from("{\n  \"schema_version\": \"0.1.0\",\n  \"walls\": [\n");
+    for (i, w) in compiled.walls.iter().enumerate() {
+        let len = (w.end_xy_m[0] - w.start_xy_m[0]).hypot(w.end_xy_m[1] - w.start_xy_m[1]);
+        let comma = if i + 1 < compiled.walls.len() { "," } else { "" };
+        s.push_str(&format!(
+            "    {{\n      \"id\": \"{}\",\n      \"start_xy_m\": [{:.6}, {:.6}],\n      \"end_xy_m\": [{:.6}, {:.6}],\n      \"length_m\": {:.6},\n      \"thickness_m\": {:.6},\n      \"height_m\": {:.6},\n      \"material\": \"{}\",\n      \"color_rgb\": [{}, {}, {}]\n    }}{}\n",
+            w.id, w.start_xy_m[0], w.start_xy_m[1], w.end_xy_m[0], w.end_xy_m[1],
+            len, w.thickness_m, w.height_m, w.material,
+            w.color_rgb[0], w.color_rgb[1], w.color_rgb[2], comma
+        ));
+    }
+    s.push_str("  ]\n}\n");
+    s
+}
+
+fn build_openings_gt_json(compiled: &CompiledHouse) -> String {
+    let mut s = String::from("{\n  \"schema_version\": \"0.1.0\",\n  \"openings\": [\n");
+    for (i, o) in compiled.openings.iter().enumerate() {
+        let comma = if i + 1 < compiled.openings.len() { "," } else { "" };
+        s.push_str(&format!(
+            "    {{\n      \"id\": \"{}\",\n      \"wall_id\": \"{}\",\n      \"kind\": \"{}\",\n      \"material\": \"{}\",\n      \"offset_m\": {:.6},\n      \"width_m\": {:.6},\n      \"sill_height_m\": {:.6},\n      \"height_m\": {:.6},\n      \"panel_thickness_m\": {:.6},\n      \"color_rgb\": [{}, {}, {}],\n      \"panel_center_world\": {},\n      \"wall_normal\": {},\n      \"inner_corners_plus\": [{}, {}, {}, {}],\n      \"inner_corners_minus\": [{}, {}, {}, {}]\n    }}{}\n",
+            o.spec.id, o.spec.wall_id, o.spec.kind, o.spec.material,
+            o.spec.offset_m, o.spec.width_m, o.spec.sill_height_m, o.spec.height_m,
+            o.panel_thickness_m, o.spec.color_rgb[0], o.spec.color_rgb[1], o.spec.color_rgb[2],
+            format_vec3_json(o.panel_center_world),
+            format_vec3_json(o.wall_normal),
+            format_vec3_json(o.inner_corners_plus[0]),
+            format_vec3_json(o.inner_corners_plus[1]),
+            format_vec3_json(o.inner_corners_plus[2]),
+            format_vec3_json(o.inner_corners_plus[3]),
+            format_vec3_json(o.inner_corners_minus[0]),
+            format_vec3_json(o.inner_corners_minus[1]),
+            format_vec3_json(o.inner_corners_minus[2]),
+            format_vec3_json(o.inner_corners_minus[3]),
+            comma
+        ));
+    }
+    s.push_str("  ]\n}\n");
+    s
 }
 
 pub fn run_simulation_scaffold(cfg: &SimRunConfig) -> i32 {
@@ -202,11 +217,60 @@ pub fn run_simulation_scaffold(cfg: &SimRunConfig) -> i32 {
             return 2;
         }
     };
+    let house = match load_house_spec(&cfg.spec_path) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Error loading house spec: {}", e);
+            return 2;
+        }
+    };
+    let preset = match load_sensor_preset(&cfg.preset_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error loading sensor preset: {}", e);
+            return 2;
+        }
+    };
+    if preset.cameras.is_empty() {
+        eprintln!("Error: sensor preset must contain at least one camera");
+        return 2;
+    }
+    let compiled = match compile_house(&house) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error compiling house: {}", e);
+            return 2;
+        }
+    };
+    let traj = match generate_trajectory(&house, preset.cameras[0].rate_hz) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error generating trajectory: {}", e);
+            return 2;
+        }
+    };
+
+    let mut min_clearance = f64::INFINITY;
+    for s in &traj {
+        let pos = s.t_world_from_body.transform_point(Vec3::new(0.0, 0.0, 0.0));
+        let d = compute_min_clearance_m(&compiled, pos);
+        min_clearance = min_clearance.min(d);
+        if d < house.flight_path.drone_radius_m {
+            eprintln!(
+                "Error: trajectory collision at seq={} clearance={:.4}m < drone_radius={:.4}m",
+                s.seq, d, house.flight_path.drone_radius_m
+            );
+            return 4;
+        }
+    }
 
     if cfg.dry_run {
         println!(
-            "Dry run OK (engine=rust, renderer={}, seed={})",
-            renderer.name(),
+            "Dry run OK (engine=rust, house={}, preset={}, frames={}, min_clearance_m={:.3}, seed={})",
+            house.house_id,
+            preset.preset_id,
+            traj.len(),
+            min_clearance,
             cfg.seed
         );
         return 0;
@@ -214,122 +278,238 @@ pub fn run_simulation_scaffold(cfg: &SimRunConfig) -> i32 {
 
     let out = Path::new(&cfg.out_dir);
     let sensor_dir = out.join("sensor_stream");
-    let frames_dir = sensor_dir.join("frames").join("cam0");
     let gt_dir = out.join("ground_truth");
-    let depth_dir = gt_dir.join("depth_gt").join("cam0");
-
-    if let Err(e) = fs::create_dir_all(&frames_dir).and_then(|_| fs::create_dir_all(&depth_dir)) {
+    if let Err(e) = fs::create_dir_all(&sensor_dir).and_then(|_| fs::create_dir_all(&gt_dir)) {
         eprintln!("Error creating output directories: {}", e);
         return 3;
     }
-
-    let scene = build_scaffold_box_scene();
-    let cam = CameraIntrinsics {
-        width: 160,
-        height: 120,
-        fx: 75.0,
-        fy: 75.0,
-        cx: 80.0,
-        cy: 60.0,
-    };
-
-    let mut t_world_from_body = Mat4::identity();
-    t_world_from_body.set(0, 3, 1.5);
-    t_world_from_body.set(1, 3, 2.0);
-    t_world_from_body.set(2, 3, 1.35);
-    let t_body_from_cam = default_body_from_front_cam(Vec3::new(0.08, 0.0, 0.02));
-    let t_world_from_cam = t_world_from_body.mul(&t_body_from_cam);
-
-    let frame = renderer.render(&scene, &cam, &t_world_from_cam);
-    if let Err(e) = write_png_rgb(
-        &frames_dir.join("000000.png"),
-        frame.width,
-        frame.height,
-        &frame.rgb,
-    ) {
-        eprintln!("Error: {}", e);
-        return 3;
-    }
-    if let Err(e) = write_depth_f32(&depth_dir.join("000000.f32"), &frame.depth_m) {
-        eprintln!("Error: {}", e);
-        return 3;
-    }
-
-    let num_beams = 8usize;
-    let lidar_origin = t_world_from_body.transform_point(Vec3::new(0.0, 0.0, 0.06));
-    let mut ranges = Vec::with_capacity(num_beams);
-    let mut statuses = Vec::with_capacity(num_beams);
-    for i in 0..num_beams {
-        let ang = (2.0 * PI * (i as f64)) / (num_beams as f64);
-        let dir_w = t_world_from_body
-            .transform_dir(Vec3::new(ang.cos(), ang.sin(), 0.0))
-            .normalized();
-        if let Some(hit) = scene.intersect(
-            &Ray {
-                origin: lidar_origin,
-                dir: dir_w,
-            },
-            0.12,
-            12.0,
-        ) {
-            ranges.push(format!("{:.6}", hit.t));
-            statuses.push("0");
-        } else {
-            ranges.push("-1.0".to_string());
-            statuses.push("1");
+    for c in &preset.cameras {
+        if let Err(e) = fs::create_dir_all(sensor_dir.join("frames").join(&c.id))
+            .and_then(|_| fs::create_dir_all(gt_dir.join("depth_gt").join(&c.id)))
+        {
+            eprintln!("Error creating camera output dirs: {}", e);
+            return 3;
         }
     }
 
-    let ir_line = format!(
-        "{{\"seq\": 0, \"timestamp_s\": 0.0, \"sensor_id\": \"lidar_360\", \"ranges_m\": [{}], \"status\": [{}]}}\n",
-        ranges.join(", "),
-        statuses.join(", ")
-    );
-    let _ = fs::write(sensor_dir.join("ir_scans.jsonl"), ir_line);
+    let mut ir_rng = SplitMix64::new(cfg.seed ^ 0xA5A5_A5A5_A5A5_A5A5);
+    let mut imu_rng = SplitMix64::new(cfg.seed ^ 0x5A5A_5A5A_5A5A_5A5A);
 
-    let imu_line = "{\"seq\": 0, \"timestamp_s\": 0.0, \"accel_body_mps2\": [0.0, 0.0, 9.81], \"gyro_body_rps\": [0.0, 0.0, 0.0], \"attitude_rpy_rad\": [0.0, 0.0, 0.0], \"drifting_odom_world_m\": [1.5, 2.0, 1.35]}\n";
-    let _ = fs::write(sensor_dir.join("imu_telemetry.jsonl"), imu_line);
+    let mut ir_buf = String::new();
+    let mut imu_buf = String::new();
+    let mut traj_buf = String::new();
 
-    let cal = format!(
-        "{{\n  \"schema_version\": \"0.1.0\",\n  \"cameras\": [\n    {{\n      \"id\": \"cam0\",\n      \"width\": {},\n      \"height\": {},\n      \"intrinsics\": {{\"fx\": {}, \"fy\": {}, \"cx\": {}, \"cy\": {}}},\n      \"distortion\": {{\"model\": \"brown_conrady\", \"k1\": 0.0, \"k2\": 0.0, \"p1\": 0.0, \"p2\": 0.0, \"k3\": 0.0}},\n      \"T_body_from_cam\": {}\n    }}\n  ],\n  \"ir_sensors\": [\n    {{\n      \"id\": \"lidar_360\",\n      \"kind\": \"planar_lidar_2d\",\n      \"rate_hz\": 10.0,\n      \"min_range_m\": 0.12,\n      \"max_range_m\": 12.0,\n      \"range_noise_sigma_m\": 0.0,\n      \"num_rays\": {}\n    }}\n  ]\n}}\n",
-        cam.width,
-        cam.height,
-        cam.fx,
-        cam.fy,
-        cam.cx,
-        cam.cy,
-        format_mat4_json(&t_body_from_cam),
-        num_beams
-    );
-    let _ = fs::write(sensor_dir.join("calibration.json"), cal);
+    let mut total_ir_scans = 0usize;
+    let mut total_imu_samples = 0usize;
 
+    let mut odom_drift = Vec3::new(0.0, 0.0, 0.0);
+    let mut prev_pos = traj[0]
+        .t_world_from_body
+        .transform_point(Vec3::new(0.0, 0.0, 0.0));
+    let mut prev_yaw = traj[0].yaw_rad;
+    let cam_dt = 1.0 / preset.cameras[0].rate_hz.max(1e-3);
+    let imu_substeps = (preset.imu.rate_hz / preset.cameras[0].rate_hz)
+        .round()
+        .max(1.0) as usize;
+
+    for sample in &traj {
+        let idx_str = format!("{:06}", sample.seq);
+        let body_pos = sample
+            .t_world_from_body
+            .transform_point(Vec3::new(0.0, 0.0, 0.0));
+
+        traj_buf.push_str(&format!(
+            "{{\"seq\": {}, \"timestamp_s\": {:.6}, \"T_world_from_body\": {}, \"cameras\": {{",
+            sample.seq,
+            sample.timestamp_s,
+            format_mat4_json(&sample.t_world_from_body)
+        ));
+
+        for (ci, cam_preset) in preset.cameras.iter().enumerate() {
+            let t_wc = sample.t_world_from_body.mul(&cam_preset.t_body_from_cam);
+            let intr = cam_preset.intrinsics();
+            let ropts = RenderOptions {
+                lights: house.lights.clone(),
+                texture_difficulty: house.texture_difficulty,
+                pixel_noise_sigma: cam_preset.pixel_noise_sigma,
+                frame_seed: cfg.seed
+                    ^ ((sample.seq as u64).wrapping_mul(1_315_423_911))
+                    ^ ((ci as u64).wrapping_mul(2_654_435_761)),
+            };
+            let frame = renderer.render(&compiled.scene, &intr, &t_wc, &ropts);
+            let png_path = sensor_dir
+                .join("frames")
+                .join(&cam_preset.id)
+                .join(format!("{}.png", idx_str));
+            let depth_path = gt_dir
+                .join("depth_gt")
+                .join(&cam_preset.id)
+                .join(format!("{}.f32", idx_str));
+            if let Err(e) = write_png_rgb(&png_path, frame.width, frame.height, &frame.rgb) {
+                eprintln!("Error: {}", e);
+                return 3;
+            }
+            if let Err(e) = write_depth_f32(&depth_path, &frame.depth_m) {
+                eprintln!("Error: {}", e);
+                return 3;
+            }
+            if ci > 0 {
+                traj_buf.push_str(", ");
+            }
+            traj_buf.push_str(&format!(
+                "\"{}\": {{\"T_world_from_cam\": {}}}",
+                cam_preset.id,
+                format_mat4_json(&t_wc)
+            ));
+        }
+        traj_buf.push_str("}}\n");
+
+        for ir in &preset.ir_sensors {
+            let cos_grazing = (ir.grazing_dropout_deg * PI / 180.0).cos();
+            let mut ranges = Vec::with_capacity(ir.rays.len());
+            let mut statuses = Vec::with_capacity(ir.rays.len());
+
+            for ray_def in &ir.rays {
+                let orig_w = sample.t_world_from_body.transform_point(ray_def.origin_body);
+                let dir_w = sample
+                    .t_world_from_body
+                    .transform_dir(ray_def.dir_body)
+                    .normalized();
+                let hit = compiled.scene.intersect(
+                    &Ray {
+                        origin: orig_w,
+                        dir: dir_w,
+                    },
+                    ir.min_range_m,
+                    ir.max_range_m,
+                );
+
+                let mut range_out = -1.0;
+                let mut status_out = 1i32;
+
+                if let Some(h) = hit {
+                    if h.material_id == MAT_GLASS
+                        && ir_rng.next_uniform() < ir.glass_passthrough_prob
+                    {
+                        if let Some(behind) = compiled.scene.intersect_skip_material(
+                            &Ray {
+                                origin: orig_w,
+                                dir: dir_w,
+                            },
+                            h.t + 0.02,
+                            ir.max_range_m,
+                            MAT_GLASS,
+                        ) {
+                            let noisy = behind.t + ir_rng.next_normal() * ir.range_noise_sigma_m;
+                            if noisy >= ir.min_range_m && noisy <= ir.max_range_m {
+                                range_out = noisy;
+                                status_out = 0;
+                            } else {
+                                status_out = 2;
+                            }
+                        } else {
+                            status_out = 2;
+                        }
+                    } else {
+                        let cos_inc = Vec3::dot(dir_w, h.normal.normalized()).abs();
+                        if cos_inc < cos_grazing {
+                            status_out = 3;
+                        } else {
+                            let noisy = h.t + ir_rng.next_normal() * ir.range_noise_sigma_m;
+                            if noisy >= ir.min_range_m && noisy <= ir.max_range_m {
+                                range_out = noisy;
+                                status_out = 0;
+                            } else {
+                                status_out = 1;
+                            }
+                        }
+                    }
+                }
+                ranges.push(format!("{:.6}", range_out));
+                statuses.push(status_out.to_string());
+            }
+            ir_buf.push_str(&format!(
+                "{{\"seq\": {}, \"timestamp_s\": {:.6}, \"sensor_id\": \"{}\", \"ranges_m\": [{}], \"status\": [{}]}}\n",
+                sample.seq,
+                sample.timestamp_s,
+                ir.id,
+                ranges.join(", "),
+                statuses.join(", ")
+            ));
+            total_ir_scans += 1;
+        }
+
+        let step_dist = (body_pos - prev_pos).norm();
+        let mut dyaw = sample.yaw_rad - prev_yaw;
+        while dyaw > PI {
+            dyaw -= 2.0 * PI;
+        }
+        while dyaw < -PI {
+            dyaw += 2.0 * PI;
+        }
+        let yaw_rate = if sample.seq == 0 { 0.0 } else { dyaw / cam_dt };
+        let n_sub = if sample.seq + 1 < traj.len() {
+            imu_substeps
+        } else {
+            1
+        };
+
+        for sub in 0..n_sub {
+            let t_imu = sample.timestamp_s + (cam_dt * (sub as f64)) / (imu_substeps as f64);
+            let sub_dist = step_dist / (n_sub as f64);
+            let drift_sigma = preset.imu.odom_drift_rate_per_m * sub_dist;
+            odom_drift.x += imu_rng.next_normal() * drift_sigma;
+            odom_drift.y += imu_rng.next_normal() * drift_sigma;
+            odom_drift.z += imu_rng.next_normal() * (drift_sigma * 0.5);
+
+            let ax = imu_rng.next_normal() * preset.imu.accel_noise_sigma_mps2;
+            let ay = imu_rng.next_normal() * preset.imu.accel_noise_sigma_mps2;
+            let az = 9.81 + imu_rng.next_normal() * preset.imu.accel_noise_sigma_mps2;
+            let gx = imu_rng.next_normal() * preset.imu.gyro_noise_sigma_rps;
+            let gy = imu_rng.next_normal() * preset.imu.gyro_noise_sigma_rps;
+            let gz = yaw_rate + imu_rng.next_normal() * preset.imu.gyro_noise_sigma_rps;
+            let roll = imu_rng.next_normal() * preset.imu.attitude_noise_sigma_rad;
+            let pitch = imu_rng.next_normal() * preset.imu.attitude_noise_sigma_rad;
+            let yaw_noisy =
+                sample.yaw_rad + imu_rng.next_normal() * preset.imu.attitude_noise_sigma_rad;
+            let odom = body_pos + odom_drift;
+
+            imu_buf.push_str(&format!(
+                "{{\"seq\": {}, \"timestamp_s\": {:.6}, \"accel_body_mps2\": [{:.6}, {:.6}, {:.6}], \"gyro_body_rps\": [{:.6}, {:.6}, {:.6}], \"attitude_rpy_rad\": [{:.6}, {:.6}, {:.6}], \"drifting_odom_world_m\": [{:.6}, {:.6}, {:.6}]}}\n",
+                total_imu_samples, t_imu, ax, ay, az, gx, gy, gz, roll, pitch, yaw_noisy,
+                odom.x, odom.y, odom.z
+            ));
+            total_imu_samples += 1;
+        }
+
+        prev_pos = body_pos;
+        prev_yaw = sample.yaw_rad;
+    }
+
+    let _ = fs::write(sensor_dir.join("ir_scans.jsonl"), ir_buf);
+    let _ = fs::write(sensor_dir.join("imu_telemetry.jsonl"), imu_buf);
+    let _ = fs::write(gt_dir.join("trajectory_gt.jsonl"), traj_buf);
+    let _ = fs::write(sensor_dir.join("calibration.json"), build_calibration_json(&preset));
     if let Ok(spec_copy) = fs::read_to_string(&cfg.spec_path) {
         let _ = fs::write(gt_dir.join("house_spec.json"), spec_copy);
     }
-    let _ = fs::write(
-        gt_dir.join("walls.json"),
-        "{\"schema_version\": \"0.1.0\", \"walls\": []}\n",
-    );
-    let _ = fs::write(
-        gt_dir.join("openings.json"),
-        "{\"schema_version\": \"0.1.0\", \"openings\": []}\n",
-    );
-    let _ = fs::write(
-        gt_dir.join("house_gt.ply"),
-        "ply\nformat ascii 1.0\nelement vertex 0\nproperty float x\nproperty float y\nproperty float z\nelement face 0\nproperty list uchar int vertex_indices\nend_header\n",
-    );
-
-    let traj = format!(
-        "{{\"seq\": 0, \"timestamp_s\": 0.0, \"T_world_from_body\": {}, \"cameras\": {{\"cam0\": {{\"T_world_from_cam\": {}}}}}}}\n",
-        format_mat4_json(&t_world_from_body),
-        format_mat4_json(&t_world_from_cam)
-    );
-    let _ = fs::write(gt_dir.join("trajectory_gt.jsonl"), traj);
+    let _ = fs::write(gt_dir.join("walls.json"), build_walls_gt_json(&compiled));
+    let _ = fs::write(gt_dir.join("openings.json"), build_openings_gt_json(&compiled));
+    if let Err(e) = write_house_ply(&gt_dir.join("house_gt.ply"), compiled.scene.triangles()) {
+        eprintln!("Error: {}", e);
+        return 3;
+    }
 
     let manifest = format!(
-        "{{\n  \"schema_version\": \"0.1.0\",\n  \"engine\": \"rust\",\n  \"engine_version\": \"0.1.0\",\n  \"renderer\": \"{}\",\n  \"seed\": {},\n  \"coordinate_convention\": {{\n    \"world\": \"ENU_Z_UP_METERS\",\n    \"body\": \"FLU_X_FORWARD_Z_UP\",\n    \"camera\": \"OPENCV_X_RIGHT_Y_DOWN_Z_FORWARD\"\n  }},\n  \"counts\": {{\n    \"frames\": 1,\n    \"ir_scans\": 1,\n    \"imu_samples\": 1\n  }}\n}}\n",
+        "{{\n  \"schema_version\": \"0.1.0\",\n  \"engine\": \"rust\",\n  \"engine_version\": \"0.1.0\",\n  \"renderer\": \"{}\",\n  \"seed\": {},\n  \"house_id\": \"{}\",\n  \"preset_id\": \"{}\",\n  \"min_clearance_m\": {:.6},\n  \"coordinate_convention\": {{\n    \"world\": \"ENU_Z_UP_METERS\",\n    \"body\": \"FLU_X_FORWARD_Z_UP\",\n    \"camera\": \"OPENCV_X_RIGHT_Y_DOWN_Z_FORWARD\"\n  }},\n  \"counts\": {{\n    \"frames\": {},\n    \"ir_scans\": {},\n    \"imu_samples\": {}\n  }}\n}}\n",
         renderer.name(),
-        cfg.seed
+        cfg.seed,
+        house.house_id,
+        preset.preset_id,
+        min_clearance,
+        traj.len(),
+        total_ir_scans,
+        total_imu_samples
     );
     let _ = fs::write(out.join("manifest.json"), manifest);
 

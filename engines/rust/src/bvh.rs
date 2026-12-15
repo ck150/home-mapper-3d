@@ -139,6 +139,10 @@ impl BvhScene {
         }
     }
 
+    pub fn triangles(&self) -> &[Triangle] {
+        &self.triangles
+    }
+
     fn build_node(
         triangles: &[Triangle],
         indices: &mut [usize],
@@ -207,12 +211,22 @@ impl BvhScene {
     }
 
     pub fn intersect(&self, ray: &Ray, t_min: f64, t_max: f64) -> Option<Hit> {
+        self.intersect_skip_material(ray, t_min, t_max, u32::MAX)
+    }
+
+    pub fn intersect_skip_material(
+        &self,
+        ray: &Ray,
+        t_min: f64,
+        t_max: f64,
+        skip_material_id: u32,
+    ) -> Option<Hit> {
         if self.nodes.is_empty() {
             return None;
         }
         let mut closest_t = t_max;
         let mut best = None;
-        self.intersect_node(0, ray, t_min, &mut closest_t, &mut best);
+        self.intersect_node(0, ray, t_min, skip_material_id, &mut closest_t, &mut best);
         best
     }
 
@@ -221,6 +235,7 @@ impl BvhScene {
         node_idx: usize,
         ray: &Ray,
         t_min: f64,
+        skip_material_id: u32,
         closest_t: &mut f64,
         best: &mut Option<Hit>,
     ) {
@@ -231,6 +246,9 @@ impl BvhScene {
         if node.left.is_none() && node.right.is_none() {
             for &tri_idx in &self.tri_indices[node.start..node.start + node.count] {
                 let tri = &self.triangles[tri_idx];
+                if tri.material_id == skip_material_id {
+                    continue;
+                }
                 if let Some(t) = intersect_triangle(tri, ray, t_min, *closest_t) {
                     *closest_t = t;
                     *best = Some(Hit {
@@ -246,10 +264,10 @@ impl BvhScene {
             return;
         }
         if let Some(left) = node.left {
-            self.intersect_node(left, ray, t_min, closest_t, best);
+            self.intersect_node(left, ray, t_min, skip_material_id, closest_t, best);
         }
         if let Some(right) = node.right {
-            self.intersect_node(right, ray, t_min, closest_t, best);
+            self.intersect_node(right, ray, t_min, skip_material_id, closest_t, best);
         }
     }
 }

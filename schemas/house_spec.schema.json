@@ -9,6 +9,18 @@
     "house_id": { "type": "string", "minLength": 1 },
     "description": { "type": "string" },
     "ceiling_height_m": { "type": "number", "exclusiveMinimum": 1.5, "maximum": 6.0 },
+    "floor_color_rgb": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "ceiling_color_rgb": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "texture_difficulty": {
       "type": "integer",
       "minimum": 0,
@@ -47,7 +59,13 @@
           "end_xy_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
           "thickness_m": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 1.0 },
           "height_m": { "type": "number", "exclusiveMinimum": 0.5 },
-          "material": { "type": "string", "enum": ["drywall", "concrete", "brick", "wood", "glass"] }
+          "material": { "type": "string", "enum": ["drywall", "concrete", "brick", "wood", "glass"] },
+          "color_rgb": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "minItems": 3,
+            "maxItems": 3
+          }
         }
       }
     },
@@ -64,7 +82,13 @@
           "width_m": { "type": "number", "exclusiveMinimum": 0.2 },
           "sill_height_m": { "type": "number", "minimum": 0.0 },
           "height_m": { "type": "number", "exclusiveMinimum": 0.2 },
-          "material": { "type": "string", "enum": ["open", "glass", "wood_door"] }
+          "material": { "type": "string", "enum": ["open", "glass", "wood_door"] },
+          "color_rgb": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "minItems": 3,
+            "maxItems": 3
+          }
         }
       }
     },
@@ -100,9 +124,16 @@
       "type": "object",
       "required": ["drone_radius_m", "nominal_speed_mps", "closed_loop", "waypoints_xyz_m"],
       "properties": {
+        "mode": { "type": "string", "enum": ["waypoints", "orbit_inward"] },
         "drone_radius_m": { "type": "number", "exclusiveMinimum": 0.05 },
         "nominal_speed_mps": { "type": "number", "exclusiveMinimum": 0.1 },
         "closed_loop": { "type": "boolean" },
+        "num_frames": { "type": "integer", "minimum": 2 },
+        "orbit_center_xy_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "orbit_radius_xy_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "base_height_m": { "type": "number", "exclusiveMinimum": 0.2 },
+        "z_amplitude_m": { "type": "number", "minimum": 0.0 },
+        "start_angle_rad": { "type": "number" },
         "waypoints_xyz_m": {
           "type": "array",
           "minItems": 2,

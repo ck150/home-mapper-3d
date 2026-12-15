@@ -5,8 +5,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+find_package(Threads REQUIRED)
+
 add_library(hm3d_core STATIC
+    src/json.cpp
     src/bvh.cpp
+    src/house.cpp
     src/renderer.cpp
     src/io_png.cpp
     src/bundle.cpp
@@ -15,6 +19,8 @@ add_library(hm3d_core STATIC
 target_include_directories(hm3d_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+target_link_libraries(hm3d_core PUBLIC Threads::Threads)
 
 target_compile_options(hm3d_core PRIVATE
     -Wall -Wextra -Wpedantic

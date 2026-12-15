@@ -140,13 +140,18 @@ int BvhScene::build_node(std::vector<size_t>& indices, size_t start, size_t end)
     return node_idx;
 }
 
-std::optional<Hit> BvhScene::intersect(const Ray& ray, double t_min, double t_max) const {
+std::optional<Hit> BvhScene::intersect(
+    const Ray& ray,
+    double t_min,
+    double t_max,
+    uint32_t skip_material_id
+) const {
     if (nodes_.empty()) {
         return std::nullopt;
     }
     double closest_t = t_max;
     std::optional<Hit> best;
-    intersect_node(0, ray, t_min, closest_t, best);
+    intersect_node(0, ray, t_min, skip_material_id, closest_t, best);
     return best;
 }
 
@@ -154,6 +159,7 @@ void BvhScene::intersect_node(
     int node_idx,
     const Ray& ray,
     double t_min,
+    uint32_t skip_material_id,
     double& closest_t,
     std::optional<Hit>& best
 ) const {
@@ -165,6 +171,9 @@ void BvhScene::intersect_node(
         for (size_t i = node.start; i < node.start + node.count; ++i) {
             const size_t tri_idx = tri_indices_[i];
             const Triangle& tri = triangles_[tri_idx];
+            if (tri.material_id == skip_material_id) {
+                continue;
+            }
             const auto t_opt = intersect_triangle(tri, ray, t_min, closest_t);
             if (t_opt.has_value()) {
                 closest_t = *t_opt;
@@ -181,10 +190,10 @@ void BvhScene::intersect_node(
         return;
     }
     if (node.left != -1) {
-        intersect_node(node.left, ray, t_min, closest_t, best);
+        intersect_node(node.left, ray, t_min, skip_material_id, closest_t, best);
     }
     if (node.right != -1) {
-        intersect_node(node.right, ray, t_min, closest_t, best);
+        intersect_node(node.right, ray, t_min, skip_material_id, closest_t, best);
     }
 }
 

@@ -3,6 +3,8 @@
 #include <iostream>
 
 #include "hm3d/bvh.hpp"
+#include "hm3d/house.hpp"
+#include "hm3d/json.hpp"
 #include "hm3d/math.hpp"
 #include "hm3d/renderer.hpp"
 
@@ -31,7 +33,6 @@ void test_se3_inverse_and_camera_frame() {
     const Mat4 T_wc = T_wb * T_bc;
     const Mat4 T_cw = T_wc.inverse_se3();
 
-    // Point 3.0m directly in front of camera (+Z_cam) should be at X = 2.0 + 0.1 + 3.0 = 5.1 in World
     const Vec3 p_world = T_wc.transform_point({0.0, 0.0, 3.0});
     expect(approx(p_world.x, 5.1), "world X mismatch");
     expect(approx(p_world.y, 3.5), "world Y mismatch");
@@ -43,11 +44,30 @@ void test_se3_inverse_and_camera_frame() {
     expect(approx(p_cam_back.z, 3.0), "inverse cam Z mismatch");
 }
 
+void test_brown_conrady_roundtrip() {
+    CameraIntrinsics cam{640, 480, 293.2, 293.2, 320.0, 240.0, {-0.08, 0.015, 0.001, -0.001, 0.0}};
+    const double test_pts[4][2] = {{0.0, 0.0}, {0.45, -0.32}, {-0.75, 0.50}, {0.82, 0.61}};
+    for (const auto& pt : test_pts) {
+        const auto d = cam.distort_normalized(pt[0], pt[1]);
+        const auto u = cam.undistort_normalized(d[0], d[1]);
+        expect(approx(u[0], pt[0], 1e-8), "Brown-Conrady X roundtrip failed");
+        expect(approx(u[1], pt[1], 1e-8), "Brown-Conrady Y roundtrip failed");
+    }
+}
+
+void test_json_parser() {
+    const JsonValue v = parse_json(R"({"a": 1.5, "b": [true, false, null, "ok"], "c": {"x": -42}})");
+    expect(approx(v.at("a").as_number(), 1.5), "json number");
+    expect(v.at("b").as_array()[0].as_bool() == true, "json true");
+    expect(v.at("b").as_array()[2].is_null(), "json null");
+    expect(v.at("b").as_array()[3].as_string() == "ok", "json string");
+    expect(v.at("c").at("x").as_int() == -42, "json nested int");
+}
+
 void test_bvh_and_renderer_exact_depth() {
-    // Wall plane at X = 4.0 spanning Y in [0, 4], Z in [0, 3]
     std::vector<Triangle> tris = {
-        Triangle{{4.0, 0.0, 0.0}, {4.0, 4.0, 0.0}, {4.0, 4.0, 3.0}, {-1.0, 0.0, 0.0}, {200, 180, 160}, 1},
-        Triangle{{4.0, 0.0, 0.0}, {4.0, 4.0, 3.0}, {4.0, 0.0, 3.0}, {-1.0, 0.0, 0.0}, {200, 180, 160}, 1},
+        Triangle{{4.0, 0.0, 0.0}, {4.0, 4.0, 0.0}, {4.0, 4.0, 3.0}, {-1.0, 0.0, 0.0}, {200, 180, 160}, kMatWall},
+        Triangle{{4.0, 0.0, 0.0}, {4.0, 4.0, 3.0}, {4.0, 0.0, 3.0}, {-1.0, 0.0, 0.0}, {200, 180, 160}, kMatWall},
     };
     BvhScene scene;
     scene.build(tris);
@@ -59,14 +79,11 @@ void test_bvh_and_renderer_exact_depth() {
     const Mat4 T_wc = T_wb * default_body_from_front_cam({0.0, 0.0, 0.0});
 
     const auto renderer = make_renderer("cpu_bvh_raytracer");
-    const CameraIntrinsics cam{32, 24, 20.0, 20.0, 16.0, 12.0};
+    const CameraIntrinsics cam{32, 24, 20.0, 20.0, 16.0, 12.0, {}};
     const FrameOutput out1 = renderer->render(scene, cam, T_wc);
     const FrameOutput out2 = renderer->render(scene, cam, T_wc);
 
-    // Determinism check
     expect(out1.rgb == out2.rgb, "non-deterministic render output");
-
-    // Center pixel linear Z-depth must equal exact wall distance 4.0 - 1.0 = 3.0 m
     const size_t center = static_cast<size_t>(12) * 32 + 16;
     expect(approx(out1.depth_m[center], 3.0, 1e-4), "center depth mismatch");
 }
@@ -75,6 +92,8 @@ void test_bvh_and_renderer_exact_depth() {
 
 int main() {
     test_se3_inverse_and_camera_frame();
+    test_brown_conrady_roundtrip();
+    test_json_parser();
     test_bvh_and_renderer_exact_depth();
     std::cout << "All C++ core tests passed.\n";
     return 0;

@@ -54,7 +54,8 @@ home-mapper-3d/
 │   ├── house_spec.schema.json
 │   └── sensor_preset.schema.json
 ├── specs/                          # Checked-in test houses & sensor rig presets
-│   ├── houses/apartment_4room.json
+│   ├── houses/single_room_cuboid.json   # Milestone 1 Scenario 1: 5x4x2.7m light-yellow room + brown door + grey window
+│   ├── houses/apartment_4room.json      # Next scenario: 4-room multi-doorway apartment
 │   └── presets/preset1_lidar360.json
 ├── engines/
 │   ├── cpp/                        # Option 1: C++20 + CMake (hm3d_sim, hm3d_reconstruct, CTest)
@@ -75,18 +76,19 @@ make build
 # Run C++ unit tests, Rust unit tests, Capture Bundle conformance tests, and C++-vs-Rust differential tests
 make test
 
-# Run the simulator CLI directly (identical flags for both C++ and Rust binaries)
+# Run the simulator CLI on Scenario 1 (single cuboid room, inward-across orbit, 37 frames)
 ./build/cpp/hm3d_sim \
-  --spec specs/houses/apartment_4room.json \
+  --spec specs/houses/single_room_cuboid.json \
   --preset specs/presets/preset1_lidar360.json \
-  --out /tmp/hm3d_capture \
+  --out /tmp/hm3d_single_room \
   --seed 42
 ```
 
 ## Roadmap
 
-- [x] **Phase 0 — Architecture, Contracts & Barebone Scaffold:** Dual C++20/Rust CLI skeletons, BVH raycaster foundation, lossless PNG/depth writers, canonical 4-room house + Preset 1 specs, and shared conformance/differential harness.
-- [ ] **Milestone 1 — Full Part 1 Synthetic Drone Simulator:** Parametric `house_spec.json` mesh compiler (walls, thicknesses, doorways, windows, furniture, procedural textures), $C^2$ collision-checked multi-room spline trajectory, Brown-Conrady lens distortion, full 360° IR LiDAR + vertical ToF noise/glass models, and `< 0.5 px` reprojection verification.
+- [x] **Phase 0 — Architecture, Contracts & Barebone Scaffold:** Dual C++20/Rust CLI skeletons, BVH raycaster foundation, lossless PNG/depth writers, schemas, and shared conformance/differential harness.
+- [x] **Milestone 1 (Scenario 1) — Single-Room Cuboid Simulator:** Parametric house compiler (light-yellow walls, recessed brown closed door, framed grey glass window, wood floor, ceiling), inward-across collision-checked 360° orbit, multithreaded Brown-Conrady BVH raytracer, 360° IR LiDAR (with glass pass-through & grazing dropout) + vertical ToF + noisy IMU, and automated reprojection/color/depth/IR verification.
+- [ ] **Milestone 1 (Scenario 2) — Multi-Room Apartment Simulator:** Extend smooth $C^2$ multi-room spline trajectories through open doorways (`apartment_4room.json`) with furniture obstacles and motion-blur subframes.
 - [ ] **Milestone 2 — Classical 3D-Modeller Engine:** Fuse `sensor_stream/` (IR scans + ToF + RGB visual odometry + IMU) via scan matching, loop-closure pose graph optimization, free-space ray carving, and RANSAC plane fitting into a watertight cm-accurate architectural mesh.
 - [ ] **Milestone 3 — 3D Digital Twin & Spatial Raycasting:** Interactive Node 22 + Chrome cutaway viewer backed by our native BVH raycaster for camera FoV, occlusion, and multi-wall RF/mmWave attenuation, verified via Playwright.
 - [ ] **Milestone 4 — Virtual IoT & Rule Verification:** Deterministic simulated smart-home event bus + formal state-space checker for deadlocks and oscillating automation rules.
