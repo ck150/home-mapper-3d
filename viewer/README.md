@@ -1,4 +1,4 @@
-# Milestone 3 — Interactive 3D Digital Twin Viewer (Placeholder)
+# Milestone 4 — Interactive 3D Digital Twin Viewer (Placeholder)
 
 Planned stack (guaranteed on target offline Linux desktop):
 - **Runtime:** Node 22 + local HTTP server bridging the native C++20/Rust BVH spatial raycaster.
