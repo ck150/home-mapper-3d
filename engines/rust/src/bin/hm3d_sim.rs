@@ -23,6 +23,7 @@ fn main() {
         seed: 42,
         dry_run: false,
         autonomous: false,
+        continuous_rgb: false,
         serve_port: 0,
         wifi: WifiFaultConfig::default(),
     };
@@ -52,6 +53,7 @@ fn main() {
             }
             "--dry-run" => cfg.dry_run = true,
             "--autonomous" => cfg.autonomous = true,
+            "--continuous-rgb" => cfg.continuous_rgb = true,
             "--wifi-drop" if i + 1 < args.len() => {
                 i += 1;
                 cfg.wifi.drop_prob = args[i].parse().unwrap_or(0.0);

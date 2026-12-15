@@ -29,6 +29,7 @@ struct SimRunConfig {
     uint64_t seed{42};
     bool dry_run{false};
     bool autonomous{false};
+    bool continuous_rgb{false};  // Capture RGB frame on every 10 Hz tick for smooth video playback
     int serve_port{0};  // > 0: serve live DroneLink TCP socket on 127.0.0.1:<port>
     WifiFaultConfig wifi;
 };

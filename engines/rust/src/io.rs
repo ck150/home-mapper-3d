@@ -115,6 +115,7 @@ pub struct SimRunConfig {
     pub seed: u64,
     pub dry_run: bool,
     pub autonomous: bool,
+    pub continuous_rgb: bool,
     pub serve_port: u16,
     pub wifi: WifiFaultConfig,
 }
@@ -307,7 +308,10 @@ pub fn run_autonomous_simulation(cfg: &SimRunConfig) -> i32 {
 
         let mut emitted = None;
         if !in_blackout {
-            let cmd = pilot.on_telemetry(&cur_sensor, cur_video.as_ref());
+            let mut cmd = pilot.on_telemetry(&cur_sensor, cur_video.as_ref());
+            if cfg.continuous_rgb {
+                cmd.capture_rgb = true;
+            }
             if wifi_rng.next_uniform() >= cfg.wifi.drop_prob {
                 emitted = Some(cmd);
             }

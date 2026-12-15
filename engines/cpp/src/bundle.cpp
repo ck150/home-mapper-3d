@@ -396,7 +396,10 @@ int run_autonomous_simulation(const SimRunConfig& cfg) {
 
         std::optional<ControlSetpoint> emitted_cmd = std::nullopt;
         if (!in_blackout) {
-            const ControlSetpoint cmd = pilot.on_telemetry(cur_sensor, cur_video);
+            ControlSetpoint cmd = pilot.on_telemetry(cur_sensor, cur_video);
+            if (cfg.continuous_rgb) {
+                cmd.capture_rgb = true;
+            }
             if (wifi_rng.next_uniform() >= cfg.wifi.drop_prob) {
                 emitted_cmd = cmd;
             }

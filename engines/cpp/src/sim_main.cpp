@@ -33,6 +33,8 @@ int main(int argc, char** argv) {
             cfg.dry_run = true;
         } else if (arg == "--autonomous") {
             cfg.autonomous = true;
+        } else if (arg == "--continuous-rgb") {
+            cfg.continuous_rgb = true;
         } else if (arg == "--wifi-drop" && i + 1 < argc) {
             cfg.wifi.drop_prob = std::stod(argv[++i]);
         } else if (arg == "--wifi-latency-ticks" && i + 1 < argc) {
